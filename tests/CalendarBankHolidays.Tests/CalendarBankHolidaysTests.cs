@@ -119,7 +119,7 @@ public sealed class CalendarBankHolidaysTests : IDisposable
         {
             Out = output, Err = errors, Env = _ => null, Now = () => now, Calendar = _ => calendar, Lock = false,
             Task = () => task ?? throw new InvalidOperationException("no task in this test"), ProgramDir = dir,
-            Notify = (title, _) => notes.Add(title),
+            Notify = (title, _) => notes.Add(title), Settle = SettleTests.Off,
             Download = _ =>
             {
                 downloads++;

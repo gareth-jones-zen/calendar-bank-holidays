@@ -73,7 +73,7 @@ public sealed class Config
     [
         "login_hint", "tenant", "msal_cache", "log_file", "state_file", "cache_file", "time_zone", "enabled", "region",
         "months_ahead", "long_range_months_ahead", "feed_url", "daily_at", "after_unlock_minutes", "notify", "max_deletes", "body", "block", "all_day", "adopt",
-        "extra", "skip", "schedule", "journal_file",
+        "extra", "skip", "schedule", "journal_file", Settling.SettingName,
     ];
 
     /// <summary>The task's schedule when the settings don't give one: daily at 07:00 and at logon, no unlock run.</summary>
@@ -168,6 +168,16 @@ public sealed class Config
         foreach (var key in raw.Keys)
             if (!KnownKeys.Contains(key))
                 throw new UsageException($"{full}: unknown setting '{key}' (known: {string.Join(", ", KnownKeys)}).");
+        try
+        {
+            // settle_minutes (top level, usually from the base): how long after a wake or logon a failure is retried
+            // quietly rather than counted (background-tools-lib's Settle); 5 by default, 0 off.
+            Settling.Configure(raw, full);
+        }
+        catch (FormatException error)
+        {
+            throw new UsageException(error.Message);
+        }
 
         var folder = System.IO.Path.GetDirectoryName(full)!;
         var expandWith = env;

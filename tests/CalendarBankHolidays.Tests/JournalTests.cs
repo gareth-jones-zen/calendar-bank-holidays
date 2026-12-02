@@ -45,7 +45,7 @@ public sealed class JournalTests : IDisposable
         return Cli.Run(["--config", path, .. args], new CliHost
         {
             Out = new StringWriter(), Err = new StringWriter(), Env = _ => null, Now = () => now, Calendar = _ => calendar, Lock = false,
-            Notify = (_, _) => { }, Download = _ => feed,
+            Notify = (_, _) => { }, Download = _ => feed, Settle = SettleTests.Off,
         });
     }
 

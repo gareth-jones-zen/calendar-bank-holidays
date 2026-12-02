@@ -22,6 +22,8 @@ public sealed class CliHost
         "Keeps the bank holidays in your calendar (calendar-bank-holidays run).");
     public string ProgramDir { get; init; } = AppContext.BaseDirectory;
     public bool Lock { get; init; } = true;
+    /// <summary>How a run retries just after a wake or logon (background-tools-lib's Settle); the machine's own by default.</summary>
+    public SettleOptions Settle { get; init; } = new() { What = "run" };
 }
 
 /// <summary>calendar-bank-holidays: every bank holiday for the months ahead in your calendar, from GOV.UK's list. Exit codes: 0
@@ -106,13 +108,23 @@ public static class Cli
                 case "autostart":
                     return Autostart(config, options.Args[0], host);
             }
-            using var held = host.Lock ? Locks.Exclusive("calendar-bank-holidays-" + Locks.Key(config.Path), 300) : null;
-            var code = options.Command switch
+            var loaded = config;
+            int Work()
             {
-                "plan" => Apply(config, host, dryRun: true, show: true),
-                "run" => Apply(config, host, options.DryRun, show: options.DryRun),
-                _ => Remove(config, host, options.DryRun),
-            };
+                // The lock is taken inside, so it's free while Settle waits between tries.
+                using var held = host.Lock ? Locks.Exclusive("calendar-bank-holidays-" + Locks.Key(loaded.Path), 300) : null;
+                return options.Command switch
+                {
+                    "plan" => Apply(loaded, host, dryRun: true, show: true),
+                    "run" => Apply(loaded, host, options.DryRun, show: options.DryRun),
+                    _ => Remove(loaded, host, options.DryRun),
+                };
+            }
+            // A run just after a wake or logon that fails on the network or the sign-in is tried again quietly (after
+            // 15 s, then every 30 s) until settle_minutes have passed, and only then counted as a failure.
+            var code = options.Command == "run" && !options.DryRun
+                ? Settle.Run(Work, Logger.Create(config.LogFile, null, clock: host.Now), host.Settle)
+                : Work();
             if (options.Command == "run" && !options.DryRun)
                 ForgetFailure(config);
             return code;
@@ -265,7 +277,7 @@ public static class Cli
     {
         try
         {
-            Logger.Create(config.LogFile, null, clock: host.Now)($"run failed: {error.GetType().Name}: {error.Message}");
+            Logger.Create(config.LogFile, null, clock: host.Now)($"run failed: {FailureText.Line(error)}{Settle.Note(error)}");
             // Notified on the third failure in a row (0.1.1), as the other tools do: a run on waking can find the network
             // not up yet (19 Nov 2026, 21:54: "Couldn't find login.microsoftonline.com"), and the next run is fine. A sign-in
             // or a safety stop won't clear by itself, so those are notified at once. Once only, until a run succeeds.
@@ -275,7 +287,7 @@ public static class Cli
             if (state["notified"] is null && (failures >= 3 || error is SignInNeededException or SafetyStop))
             {
                 if (config.Notify)
-                    host.Notify("calendar-bank-holidays couldn't run", [error.Message, $"Log: {config.LogFile}"]);
+                    host.Notify("calendar-bank-holidays couldn't run", [error.Message + Settle.Note(error), $"Log: {config.LogFile}"]);
                 state["notified"] = host.Now().ToString("yyyy-MM-ddTHH:mm:ss", En);
             }
             SaveState(config.StateFile, state);
@@ -307,9 +319,7 @@ public static class Cli
 
     internal static void SaveState(string path, JsonObject state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path + ".tmp", state.ToJsonString());
-        File.Move(path + ".tmp", path, true);
+        AtomicFile.Write(path, System.Text.Encoding.UTF8.GetBytes(state.ToJsonString()), "calendar-bank-holidays' state");
     }
 
     private static int Autostart(Config config, string action, CliHost host)

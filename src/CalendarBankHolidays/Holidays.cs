@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using WinBackground;
 
 namespace CalendarBankHolidays;
 
@@ -53,9 +54,7 @@ public static class Feed
             {
                 json = download(config.FeedUrl);
                 Parse(json, config.Region);   // check it before keeping it
-                Directory.CreateDirectory(Path.GetDirectoryName(config.CacheFile)!);
-                File.WriteAllText(config.CacheFile + ".tmp", json);
-                File.Move(config.CacheFile + ".tmp", config.CacheFile, true);
+                AtomicFile.Write(config.CacheFile, System.Text.Encoding.UTF8.GetBytes(json), "calendar-bank-holidays' copy of GOV.UK's list");
                 state["fetched"] = today;
                 Cli.SaveState(config.StateFile, state);
                 note = "GOV.UK's list, read now";

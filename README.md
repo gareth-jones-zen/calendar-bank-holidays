@@ -62,6 +62,12 @@ Windows (x64) only; nothing else is needed.
 - **Safety:** a run that would remove more than `max_deletes` (default 5) entries changes nothing and says why. A run that fails is logged, and
   notified on the third failure in a row (a run on waking can find the network not up yet), or at once for a
   sign-in or a safety stop; once only, until a run succeeds.
+- **Just after a wake or logon (0.7.0), a network or sign-in failure is tried again quietly** (background-tools-lib's
+  Settle): after 15 seconds, then every 30, until it works or `settle_minutes` (default 5) have passed. Each held try
+  is one log line (`settle: held, not notified: ...`); only a failure still there after the window counts, and its
+  log line and notification add when it started ("also failing since 08:44, just after waking"). At any other time a
+  failure counts at once, as before. The state file and the list's copy are replaced with a retry if another program
+  has them open for a moment, and a replace that still fails names the file.
 - **A write that may have reached Microsoft is never resent.** Reads, updates and removals are retried on a 429, a
   5xx or a dropped connection (an update rewrites one of its own entries, or a taken-over one of yours with no
   attendees, so a repeat tells nobody). A new entry is sent once: only a 429 or a request that never connected is tried
@@ -129,6 +135,7 @@ months_ahead = 12
 feed_url = "https://www.gov.uk/bank-holidays.json"
 notify = true
 max_deletes = 5
+settle_minutes = 5                # optional (0.7.0; top level, usually from the base file): how long after a wake or logon a failure is retried quietly; 0 to 60, 0 off
 body = "Written by calendar-bank-holidays from GOV.UK's list. Changes made here are overwritten."
 extra = [ { date = 2027-12-24, name = "Christmas Eve closure" } ]
 skip = []

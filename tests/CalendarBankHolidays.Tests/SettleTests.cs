@@ -1,0 +1,127 @@
+using M365Graph;
+using WinBackground;
+
+namespace CalendarBankHolidays.Tests;
+
+/// <summary>The machine's wakes, made up: the last wake and no logon.</summary>
+internal sealed class FakeWakes(Func<DateTime?> wake) : IWakeSource
+{
+    public DateTime? LastWakeUtc() => wake();
+    public DateTime? LogonUtc() => null;
+}
+
+/// <summary>Settling.Window is one per process (from settle_minutes), so these run on their own.</summary>
+[CollectionDefinition("Settling", DisableParallelization = true)]
+public sealed class SettlingCollection;
+
+/// <summary>A run just after a wake or logon (background-tools-lib's Settle): a network or sign-in failure is tried
+/// again quietly within settle_minutes, and counted only once they've passed.</summary>
+[Collection("Settling")]
+public sealed class SettleTests : IDisposable
+{
+    /// <summary>For tests that aren't about settling: never a window, whatever the machine did a moment ago.</summary>
+    internal static readonly SettleOptions Off = new() { Window = TimeSpan.Zero };
+
+    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-bank-holidays-settle-" + Guid.NewGuid().ToString("N"));
+    private readonly FakeCalendar calendar = new();
+    private readonly DateTime now = new(2026, 12, 3, 7, 0, 0);
+    private DateTime utc = new(2026, 12, 3, 7, 0, 0, DateTimeKind.Utc);
+    private readonly List<TimeSpan> waits = [];
+    private readonly List<string> notes = [];
+
+    private const string Feed = """
+        {"england-and-wales": {"division": "england-and-wales", "events": [
+          {"title": "Christmas Day", "date": "2026-12-25", "notes": "", "bunting": true}]}}
+        """;
+
+    public SettleTests() => Directory.CreateDirectory(dir);
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(dir, true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private string Log => File.Exists(Path.Combine(dir, "bh.log")) ? File.ReadAllText(Path.Combine(dir, "bh.log")) : "";
+
+    private (int Code, string Err) Run(string settings, Func<string> download, Func<Config, ICalendar>? calendarFor = null,
+        DateTime? wokeUtc = null)
+    {
+        var path = Path.Combine(dir, "config.toml");
+        File.WriteAllText(path, $"log_file = '{dir}\\bh.log'\nstate_file = '{dir}\\state.json'\ncache_file = '{dir}\\cache.json'\n"
+                                + "time_zone = \"GMT Standard Time\"\n" + settings);
+        var errors = new StringWriter();
+        var woke = wokeUtc ?? utc.AddMinutes(-1);
+        var code = Cli.Run(["--config", path, "run"], new CliHost
+        {
+            Out = new StringWriter(), Err = errors, Env = _ => null, Now = () => now, Lock = false,
+            Calendar = calendarFor ?? (_ => calendar), Notify = (title, lines) => notes.Add(title + ": " + string.Join(" | ", lines)),
+            Download = _ => download(),
+            Settle = new SettleOptions
+            {
+                What = "run",
+                Settling = new Settling(new FakeWakes(() => woke), () => utc, TimeSpan.Zero),
+                Delay = (wait, _) =>
+                {
+                    waits.Add(wait);
+                    utc += wait;
+                    return Task.CompletedTask;
+                },
+            },
+        });
+        return (code, errors.ToString());
+    }
+
+    [Fact]
+    public void A_network_failure_just_after_waking_is_retried_quietly_and_the_run_goes_through()
+    {
+        var tries = 0;
+        var (code, error) = Run("", () => ++tries < 3 ? throw new HttpRequestException(HttpRequestError.NameResolutionError, "No such host is known. (login.microsoftonline.com:443)") : Feed);
+        Assert.True(code == 0, error);
+        Assert.Equal(3, tries);
+        Assert.Equal([TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30)], waits);
+        Assert.Contains("settle: held, not notified: run failed", Log);
+        Assert.Contains("settle: run worked on try 3", Log);
+        Assert.DoesNotContain("run failed:", Log.Replace("settle: held, not notified: run failed", ""));
+        Assert.Empty(notes);
+        Assert.Single(calendar.Writes);
+    }
+
+    [Fact]
+    public void A_sign_in_still_failing_after_the_window_is_notified_once_with_when_it_started()
+    {
+        var (code, _) = Run("", () => Feed, _ => throw new SignInNeededException("No cached sign-in."));
+        Assert.Equal(2, code);
+        Assert.True(utc >= new DateTime(2026, 12, 3, 7, 4, 0, DateTimeKind.Utc), "kept trying until the window had passed");
+        Assert.Contains("run failed: SignInNeededException: No cached sign-in. (also failing since", Log);
+        var note = Assert.Single(notes);
+        Assert.Contains("No cached sign-in. (also failing since", note);
+    }
+
+    [Fact]
+    public void Outside_the_window_a_failure_is_counted_at_once_and_settle_minutes_0_turns_it_off()
+    {
+        var (code, _) = Run("", () => throw new HttpRequestException(HttpRequestError.NameResolutionError, "no network"), wokeUtc: utc.AddMinutes(-20));
+        Assert.Equal(1, code);
+        Assert.Empty(waits);
+        Assert.Contains("run failed: HttpRequestException: no network", Log);
+
+        (code, _) = Run("settle_minutes = 0\n", () => throw new HttpRequestException(HttpRequestError.NameResolutionError, "no network"));
+        Assert.Equal(1, code);
+        Assert.Empty(waits);
+    }
+
+    [Fact]
+    public void Settle_minutes_out_of_range_is_a_settings_error()
+    {
+        var (code, error) = Run("settle_minutes = 61\n", () => Feed);
+        Assert.Equal(2, code);
+        Assert.Contains("settle_minutes should be a whole number of minutes from 0 to 60", error);
+        Settling.Window = TimeSpan.FromMinutes(Settling.DefaultMinutes);
+    }
+}
