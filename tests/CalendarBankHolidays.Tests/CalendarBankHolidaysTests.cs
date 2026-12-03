@@ -13,8 +13,64 @@ internal sealed class FakeCalendar : ICalendar
     public Exception? CreateFail { get; set; }
     public bool CreateLands { get; set; }
 
+    /// <summary>The owner's calendars: the default ("Calendar") unless a test adds more. An item's CalendarId "" is the
+    /// default's.</summary>
+    public List<CalendarInfo> CalendarList { get; } = [new("cal-default", "Calendar", true)];
+
+    private string DefaultId => CalendarList.First(c => c.IsDefault).Id;
+
+    private bool In(CalEvent e, string calendarId) => (e.CalendarId.Length == 0 ? DefaultId : e.CalendarId) == calendarId;
+
     public IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last) =>
-        Items.Where(e => e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue)).ToList();
+        Items.Where(e => In(e, DefaultId) && e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue)).ToList();
+
+    public IReadOnlyList<CalendarInfo> Calendars() => CalendarList;
+
+    public IReadOnlyList<CalEvent> CalendarEvents(CalendarInfo calendar, DateOnly first, DateOnly last) =>
+        Items.Where(e => In(e, calendar.Id) && e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue))
+            .Select(e => e with { CalendarId = calendar.Id }).ToList();
+
+    public string CreateFamily(string calendarId, JsonObject body, string property)
+    {
+        var id = $"new{++next}";
+        Writes.Add($"create {Describe(body)}{(calendarId == DefaultId ? "" : $" in {calendarId}")}");
+        if (CreateFail is { } fail)
+        {
+            CreateFail = null;
+            if (CreateLands)
+                Items.Add(Family(id, body, property, calendarId));
+            throw fail;
+        }
+        Items.Add(Family(id, body, property, calendarId));
+        return id;
+    }
+
+    public void UpdateFamily(string id, JsonObject body, string property)
+    {
+        var old = Items.Single(e => e.Id == id);
+        Writes.Add($"update {Describe(body)}");
+        Items.Remove(old);
+        Items.Add(Family(id, body, property, old.CalendarId));
+    }
+
+    /// <summary>The owner's edit of an entry (its title, or its times).</summary>
+    public void Edit(string subjectStart, Func<CalEvent, CalEvent> change)
+    {
+        var e = Items.Single(x => x.Subject.StartsWith(subjectStart, StringComparison.Ordinal));
+        Items.Remove(e);
+        Items.Add(change(e));
+    }
+
+    public CalEvent Find(string subjectStart) => Items.Single(x => x.Subject.StartsWith(subjectStart, StringComparison.Ordinal));
+
+    /// <summary>The body as last written to an entry, for the tests of what it says.</summary>
+    public Dictionary<string, JsonObject> Bodies { get; } = [];
+
+    private CalEvent Family(string id, JsonObject body, string property, string calendarId)
+    {
+        Bodies[id] = (JsonObject)body.DeepClone();
+        return Owned(id, body) with { OwnedDay = null, FamilyKey = property, CalendarId = calendarId == DefaultId ? "" : calendarId };
+    }
 
     public string Create(JsonObject body)
     {
@@ -41,7 +97,7 @@ internal sealed class FakeCalendar : ICalendar
     public void Delete(string id)
     {
         var e = Items.Single(x => x.Id == id);
-        Writes.Add($"delete {e.Start:yyyy-MM-dd} {e.Subject}");
+        Writes.Add($"delete {e.Start:yyyy-MM-dd} {e.Subject}{(e.CalendarId.Length > 0 && e.CalendarId != DefaultId ? $" in {e.CalendarId}" : "")}");
         Items.Remove(e);
     }
 
@@ -62,8 +118,8 @@ internal sealed class FakeCalendar : ICalendar
         { OwnedDay = DateOnly.FromDateTime(start), OwnedKind = allDay ? Kind.AllDay : Kind.Block, Hash = Planner.Digest(body) };
     }
 
-    public static CalEvent Hand(string subject, string start, string end, bool allDay = false, bool mine = true, int attendees = 0) =>
-        new($"hand-{subject}-{start}", subject, DateTime.Parse(start), DateTime.Parse(end), allDay, mine, attendees, false);
+    public static CalEvent Hand(string subject, string start, string end, bool allDay = false, bool mine = true, int attendees = 0, string calendar = "") =>
+        new($"hand-{subject}-{start}", subject, DateTime.Parse(start), DateTime.Parse(end), allDay, mine, attendees, false) { CalendarId = calendar };
 }
 
 public sealed class CalendarBankHolidaysTests : IDisposable

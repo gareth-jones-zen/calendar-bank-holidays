@@ -42,7 +42,8 @@ public static class Cli
         Usage + "\n\n" +
         "calendar-bank-holidays: every bank holiday for the months ahead in your Outlook calendar, from GOV.UK's list, so you\n" +
         "never type them in and anything reading your calendar sees the same days. It changes only its own entries,\n" +
-        "and takes over a \"Bank holiday\" entry you made by hand on the day.\n\n" +
+        "and takes over a \"Bank holiday\" entry you made by hand on the day. With [family_days] in the settings, also\n" +
+        "Mother's Day, Father's Day and Valentine's Day, each with a reminder to get a card and present.\n\n" +
         "    calendar-bank-holidays plan               each bank holiday, and what a run would change\n" +
         "    calendar-bank-holidays run                make the calendar match (--dry-run: say what, change nothing)\n" +
         "    calendar-bank-holidays remove             take out its entries from today on (--dry-run)\n" +
@@ -194,7 +195,16 @@ public static class Cli
             log(note);
         var calendar = host.Calendar(config);
         var plans = Planner.Plan(config, holidays, calendar.Events(first, last), first, last);
-        var deletes = plans.Count(p => p.Action == Action.Delete);
+        // [family_days] (0.8.0): read only when the section is there, so a folder without it sees no new calls.
+        var family = new List<FamilyPlan>();
+        var records = LoadState(config.StateFile)["family"]?.DeepClone() as JsonObject ?? [];
+        if (config.FamilyDays is { } fd)
+        {
+            var calendars = calendar.Calendars();
+            var events = calendars.SelectMany(c => calendar.CalendarEvents(c, first.AddDays(-FamilyPlanner.DaysBack), last)).ToList();
+            family = FamilyPlanner.Plan(config, fd, holidays, calendars, events, records, host.Now(), first, last);
+        }
+        var deletes = plans.Count(p => p.Action == Action.Delete) + family.Count(p => p.Action == Action.Delete);
         if (deletes > config.MaxDeletes)
             throw new SafetyStop($"A run would remove {deletes} entries, more than max_deletes ({config.MaxDeletes}), so nothing was "
                                  + "changed. Check `calendar-bank-holidays plan`; raise max_deletes if it's right.");
@@ -203,6 +213,16 @@ public static class Cli
             host.Out.WriteLine($"{config.Region}, {first:dd/MM/yyyy} to {last:dd/MM/yyyy} ({note}):");
             foreach (var p in plans)
                 host.Out.WriteLine(Line(p, dryRun));
+            if (config.FamilyDays is { } shown)
+            {
+                var where = string.Join(", ", shown.Days.Where(d => d.Enabled).Select(d => d.Calendar).Distinct()
+                    .Select(n => n.Length == 0 ? "the default calendar" : $"\"{n}\""));
+                host.Out.WriteLine($"Family days ({(shown.Country.Length > 0 ? shown.Country : "own rules")}{(where.Length > 0 ? ", in " + where : "")}):");
+                if (family.Count == 0)
+                    host.Out.WriteLine("  none in these months");
+                foreach (var p in family)
+                    host.Out.WriteLine(Line(p, dryRun));
+            }
         }
 
         var counts = new Dictionary<Action, int>();
@@ -228,10 +248,73 @@ public static class Cli
                 throw;
             }
         }
+        // Family days: written first, removed after, so a move between calendars writes the new one before taking out the
+        // old. The state file records each entry written, so one the owner deletes isn't written again.
+        foreach (var p in family.OrderBy(p => p.Action == Action.Delete ? 1 : 0))
+        {
+            if (p.Action is Action.Keep or Action.Skip)
+            {
+                if (!dryRun && p.Action == Action.Keep && p.Have is { } kept && records[p.Property] is null && p.Want is { } w && kept.Hash == Planner.Digest(w))
+                {
+                    // Written by this tool before a record was kept (or the record was lost): its hash says it was written
+                    // with these settings, so that's what it looked like, and an edit since can still be told apart.
+                    records[p.Property] = Record(kept.Id, kept.CalendarId, w);
+                    SaveFamily(config, records);
+                }
+                continue;
+            }
+            counts[p.Action] = counts.GetValueOrDefault(p.Action) + 1;
+            if (dryRun)
+                continue;
+            try
+            {
+                string item;
+                switch (p.Action)
+                {
+                    case Action.Create:
+                        item = calendar.CreateFamily(p.Calendar!.Id, p.Want!, p.Property);
+                        records[p.Property] = Record(item, p.Calendar.Id, p.Want!);
+                        log($"added {p.When:yyyy-MM-dd} \"{p.Want!["subject"]}\" ({p.Property}{(p.Note.Length > 0 ? "; " + p.Note : "")})");
+                        break;
+                    case Action.Update:
+                        calendar.UpdateFamily(p.Have!.Id, p.Want!, p.Property);
+                        item = p.Have.Id;
+                        records[p.Property] = Record(item, p.Have.CalendarId, p.Want!);
+                        log($"updated {p.When:yyyy-MM-dd} \"{p.Want!["subject"]}\" ({p.Property})");
+                        break;
+                    default:
+                        calendar.Delete(p.Have!.Id);
+                        item = p.Have.Id;
+                        if (p.Ends)
+                            records.Remove(p.Property);
+                        log($"removed {p.When:yyyy-MM-dd} \"{p.Have.Subject}\" ({p.Property}; {p.Note})");
+                        break;
+                }
+                SaveFamily(config, records);
+                Activity.FamilyChanged(config, host.Now, log, p, item);
+            }
+            catch (GraphDeliveryUnknownException)
+            {
+                log($"couldn't confirm: {p.Action.ToString().ToLowerInvariant()} {p.When:yyyy-MM-dd} \"{(string?)p.Want?["subject"] ?? p.Have?.Subject}\" "
+                    + "may have gone; not sent again, and the next run reads the calendar back to check");
+                Activity.FamilyChanged(config, host.Now, log, p, p.Have?.Id, unconfirmed: true);
+                throw;
+            }
+        }
+        if (!dryRun && config.FamilyDays is not null)
+        {
+            // Days gone by need no record.
+            foreach (var key in records.Select(kv => kv.Key).ToList())
+                if (FamilyPlanner.TryKey(key, out var day, out _) && day < first)
+                    records.Remove(key);
+            SaveFamily(config, records);
+        }
+
+        var all = plans.Select(p => p.Action).Concat(family.Select(p => p.Action)).ToList();
         var summary = $"{first:dd/MM/yyyy} to {last:dd/MM/yyyy}: {counts.GetValueOrDefault(Action.Create)} to add, "
                       + $"{counts.GetValueOrDefault(Action.Adopt)} to take over, {counts.GetValueOrDefault(Action.Update)} to update, "
-                      + $"{counts.GetValueOrDefault(Action.Delete)} to remove, {plans.Count(p => p.Action == Action.Keep)} unchanged, "
-                      + $"{plans.Count(p => p.Action == Action.Skip)} already there";
+                      + $"{counts.GetValueOrDefault(Action.Delete)} to remove, {all.Count(a => a == Action.Keep)} unchanged, "
+                      + $"{all.Count(a => a == Action.Skip)} already there";
         if (dryRun)
             host.Out.WriteLine(summary + " (nothing changed)");
         else
@@ -241,6 +324,38 @@ public static class Cli
             log(done);
         }
         return 0;
+    }
+
+    /// <summary>The family days' records saved, the rest of the state file read again first (GOV.UK's read day and the
+    /// failure count share it).</summary>
+    private static void SaveFamily(Config config, JsonObject records)
+    {
+        var state = LoadState(config.StateFile);
+        state["family"] = records.DeepClone();
+        SaveState(config.StateFile, state);
+    }
+
+    private static JsonObject Record(string id, string calendarId, JsonObject want) =>
+        new() { ["id"] = id, ["calendar"] = calendarId, ["seen"] = FamilyPlanner.Seen(want) };
+
+    internal static string Line(FamilyPlan p, bool dryRun)
+    {
+        // What's there for an entry kept (perhaps the owner's edit), else what would be written.
+        var shown = p.Action == Action.Keep && p.Have is { } kept ? kept : null;
+        var what = shown?.Subject ?? (p.Want is { } w ? (string)w["subject"]! : p.Have?.Subject ?? p.Name);
+        var time = shown is not null ? shown.AllDay ? "all day" : shown.Start.ToString("HH:mm", En)
+            : p.Want is { } tw && !(bool)tw["isAllDay"]! ? ((string)tw["start"]!["dateTime"]!)[11..16] : "all day";
+        var note = p.Note.Length > 0 ? $" ({p.Note})" : "";
+        var doing = p.Action switch
+        {
+            Action.Create => (dryRun ? "add" : "added") + note,
+            Action.Update => dryRun ? $"update (now \"{p.Have!.Subject}\")" : "updated",
+            Action.Delete => dryRun ? $"remove ({p.Note})" : "removed",
+            Action.Skip => $"none added: {p.Note}",
+            _ => "unchanged" + note,
+        };
+        var kind = p.IsReminder ? "reminder" : "day";
+        return $"  {p.When.ToString("ddd dd MMM yyyy", En)}  {kind,-8}  {time,-7}  {what,-36}  {doing}";
     }
 
     /// <summary>Makes one change; the entry's id.</summary>
@@ -285,16 +400,29 @@ public static class Cli
         var log = dryRun ? (_ => { }) : Logger.Create(config.LogFile, null, clock: host.Now);
         var first = DateOnly.FromDateTime(host.Now());
         var calendar = host.Calendar(config);
-        var owned = calendar.Events(first, first.AddMonths(37)).Where(e => e.OwnedDay is not null).OrderBy(e => e.Start).ToList();
+        var owned = calendar.Events(first, first.AddMonths(37)).Where(e => e.OwnedDay is not null).ToList();
+        // Family days' entries too (0.8.0), in any of the owner's calendars, with or without [family_days].
+        foreach (var c in calendar.Calendars())
+            owned.AddRange(calendar.CalendarEvents(c, first, first.AddMonths(37)).Where(e => e.FamilyKey is not null && DateOnly.FromDateTime(e.Start) >= first));
+        owned = owned.OrderBy(e => e.Start).ToList();
+        var removedFamily = false;
         foreach (var e in owned)
         {
-            host.Out.WriteLine($"  {e.OwnedDay!.Value.ToString("ddd dd MMM yyyy", En)}  {e.Subject}");
+            host.Out.WriteLine($"  {(e.OwnedDay ?? DateOnly.FromDateTime(e.Start)).ToString("ddd dd MMM yyyy", En)}  {e.Subject}");
             if (!dryRun)
             {
                 calendar.Delete(e.Id);
-                log($"removed {e.OwnedDay:yyyy-MM-dd} \"{e.Subject}\" (remove)");
+                log($"removed {e.OwnedDay ?? DateOnly.FromDateTime(e.Start):yyyy-MM-dd} \"{e.Subject}\" (remove)");
                 Activity.Removed(config, host.Now, log, e);
+                removedFamily |= e.FamilyKey is not null;
             }
+        }
+        if (removedFamily)
+        {
+            // Forgotten, so a run puts them back (the undo), rather than taking them as deleted by the owner.
+            var state = LoadState(config.StateFile);
+            state.Remove("family");
+            SaveState(config.StateFile, state);
         }
         host.Out.WriteLine(owned.Count == 0 ? "None of its entries from today on." : $"{owned.Count} {(dryRun ? "to remove (nothing changed)" : "removed")}.");
         return 0;

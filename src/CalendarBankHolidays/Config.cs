@@ -67,14 +67,32 @@ public sealed class Config
         "title = \"Bank holiday\"\n" +
         "hours = \"09:00-17:00\"\n" +
         "show_as = \"oof\"\n" +
-        "categories = [\"Bank holiday\"]\n";
+        "categories = [\"Bank holiday\"]\n" +
+        "\n" +
+        "# Mother's Day, Father's Day and Valentine's Day, each with a reminder to get a card and present (the README's\n" +
+        "# [family_days] has every setting). Without this section, none are written.\n" +
+        "# [family_days]\n" +
+        "# country = \"GB\"                   # GB, IE, US, CA, AU, NZ, IN, FR, DE, NL, ES, IT\n" +
+        "# [family_days.mothers_day]\n" +
+        "# enabled = true\n" +
+        "# [family_days.fathers_day]\n" +
+        "# enabled = true\n" +
+        "# [family_days.valentines_day]\n" +
+        "# enabled = true\n";
 
     public static readonly string[] KnownKeys =
     [
         "login_hint", "tenant", "msal_cache", "log_file", "state_file", "cache_file", "time_zone", "enabled", "region",
         "months_ahead", "long_range_months_ahead", "feed_url", "daily_at", "after_unlock_minutes", "notify", "max_deletes", "body", "block", "all_day", "adopt",
-        "extra", "skip", "schedule", "journal_file", Settling.SettingName,
+        "extra", "skip", "schedule", "journal_file", "family_days", Settling.SettingName,
     ];
+
+    /// <summary>[family_days]'s own keys, and each day's.</summary>
+    public static readonly string[] FamilyKeys =
+        ["country", "calendar", "categories", "sensitivity", "reminder_at", "reminder_minutes", "popup", "body", "reminder_body", .. FamilyDays.Keys];
+
+    public static readonly string[] FamilyDayKeys =
+        ["enabled", "title", "reminder", "weeks_before", "reminder_title", "rule", "match", "calendar", "body", "reminder_body"];
 
     /// <summary>The task's schedule when the settings don't give one: daily at 07:00 and at logon, no unlock run.</summary>
     public static readonly ScheduleSettings ScheduleDefaults = new() { DailyAt = "07:00", AtLogon = true, AfterUnlockMinutes = 0 };
@@ -118,6 +136,10 @@ public sealed class Config
 
     public IReadOnlyList<Holiday> Extra { get; init; } = [];
     public IReadOnlyList<DateOnly> Skip { get; init; } = [];
+
+    /// <summary>[family_days] (0.8.0): Mother's Day, Father's Day and Valentine's Day. Null when the section is missing,
+    /// and then none are written.</summary>
+    public FamilyDays? FamilyDays { get; init; }
 
     public static string? Environment(string name) =>
         string.IsNullOrEmpty(name) || name.Contains('\0') ? null : System.Environment.GetEnvironmentVariable(name);
@@ -319,9 +341,14 @@ public sealed class Config
             skip.AddRange(sa.Select(x => Date(x, "each of skip")));
         }
 
+        var familyDays = raw.TryGetValue("family_days", out var fdv)
+            ? Family(fdv as TomlTable ?? throw Bad("family_days should be a [family_days] section."), Bad)
+            : null;
+
         return new Config
         {
             Path = full,
+            FamilyDays = familyDays,
             LoginHint = Text(raw, "login_hint", "login_hint"),
             Tenant = Text(raw, "tenant", "tenant") ?? "organizations",
             MsalCache = Text(raw, "msal_cache", "msal_cache") is { } cache ? PathSetting(cache) : null,
@@ -345,6 +372,102 @@ public sealed class Config
             Extra = extra,
             Skip = skip,
         };
+    }
+
+    /// <summary>[family_days], read strictly: an unknown key, a wrong type, a time or a number out of range, an unknown
+    /// {placeholder}, a rule or a pattern that doesn't read, or a country it doesn't know for a day without a rule.</summary>
+    private static FamilyDays Family(TomlTable table, Func<string, UsageException> bad)
+    {
+        foreach (var key in table.Keys)
+            if (!FamilyKeys.Contains(key))
+                throw bad($"[family_days] has an unknown setting '{key}' (known: {string.Join(", ", FamilyKeys)}).");
+        string? Str(TomlTable t, string key, string where, bool allowEmpty = false) =>
+            t.TryGetValue(key, out var v)
+                ? v is string s && (allowEmpty || s.Trim().Length > 0) ? s : throw bad($"{where} should be text{(allowEmpty ? "" : ", and not empty")}.")
+                : null;
+        string Template(TomlTable t, string key, string where, string fallback)
+        {
+            var text = Str(t, key, where) ?? fallback;
+            if (FamilyDays.UnknownPlaceholder(text) is { } unknown)
+                throw bad($"{where} has {{{unknown}}}: the placeholders are {{name}} (the day's name) and {{date}} (its date, as \"Sun 7 Mar\").");
+            return text;
+        }
+        bool On(TomlTable t, string key, string where, bool fallback) =>
+            t.TryGetValue(key, out var v) ? v as bool? ?? throw bad($"{where} should be true or false.") : fallback;
+        int Number(TomlTable t, string key, string where, int fallback, int min, int max) =>
+            t.TryGetValue(key, out var v) ? v is long n && n >= min && n <= max ? (int)n : throw bad($"{where} should be a whole number from {min} to {max}.") : fallback;
+
+        var country = Str(table, "country", "family_days.country")?.Trim().ToUpperInvariant();
+        var known = country is not null && FamilyDays.Countries.ContainsKey(country);
+        var calendar = Str(table, "calendar", "family_days.calendar", allowEmpty: true) ?? "";
+        IReadOnlyList<string> categories = table.TryGetValue("categories", out var c)
+            ? c is TomlArray ca && ca.All(x => x is string) ? ca.Select(x => (string)x!).ToList() : throw bad("family_days.categories should be a list of text.")
+            : [];
+        var sensitivity = Str(table, "sensitivity", "family_days.sensitivity") ?? "private";
+        if (!FamilyDays.SensitivityValues.Contains(sensitivity))
+            throw bad($"family_days.sensitivity should be one of {string.Join(", ", FamilyDays.SensitivityValues)}.");
+        TimeOnly? reminderAt = new TimeOnly(12, 0);
+        if (Str(table, "reminder_at", "family_days.reminder_at", allowEmpty: true) is { } at)
+            reminderAt = at.Length == 0 ? null
+                : TimeOnly.TryParseExact(at, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t
+                : throw bad("family_days.reminder_at should be a time, as \"12:00\", or \"\" for an all-day reminder.");
+        var minutes = Number(table, "reminder_minutes", "family_days.reminder_minutes", 30, 5, 240);
+        var popup = On(table, "popup", "family_days.popup", true);
+        var body = Template(table, "body", "family_days.body", FamilyDays.DefaultBody);
+        var reminderBody = Template(table, "reminder_body", "family_days.reminder_body", FamilyDays.DefaultReminderBody);
+
+        var days = new List<FamilyDay>();
+        for (var i = 0; i < FamilyDays.Keys.Length; i++)
+        {
+            var key = FamilyDays.Keys[i];
+            var where = $"family_days.{key}";
+            var day = table.TryGetValue(key, out var dv) ? dv as TomlTable ?? throw bad($"{where} should be a [{where}] section.") : [];
+            foreach (var k in day.Keys)
+                if (!FamilyDayKeys.Contains(k))
+                    throw bad($"[{where}] has an unknown setting '{k}' (known: {string.Join(", ", FamilyDayKeys)}).");
+            // A day not in the file is off: the section names the days it wants.
+            var enabled = On(day, "enabled", $"{where}.enabled", table.ContainsKey(key));
+            DateRule rule;
+            if (Str(day, "rule", $"{where}.rule") is { } ruleText)
+            {
+                try
+                {
+                    rule = DateRule.Parse(ruleText);
+                }
+                catch (FormatException error)
+                {
+                    throw bad($"{where}.rule \"{ruleText}\" doesn't read: {error.Message}.");
+                }
+            }
+            else if (known)
+                rule = DateRule.Parse(FamilyDays.Countries[country!][i]);
+            else if (!enabled)
+                rule = DateRule.Parse(FamilyDays.Countries["GB"][i]);   // off: never used
+            else
+                throw bad(country is null
+                    ? $"family_days.country is missing: set it (one of {string.Join(", ", FamilyDays.Countries.Keys)}), or give {where} a rule."
+                    : $"family_days.country \"{country}\" isn't one the tool knows ({string.Join(", ", FamilyDays.Countries.Keys)}): give {where} a rule, as \"2nd sunday may\".");
+            var matchText = Str(day, "match", $"{where}.match") ?? FamilyDays.DefaultMatch(key, country);
+            Regex match;
+            try
+            {
+                match = new Regex(matchText, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            }
+            catch (ArgumentException error)
+            {
+                throw bad($"{where}.match isn't a valid pattern: {error.Message}");
+            }
+            days.Add(new FamilyDay(key, FamilyDays.Names[key], enabled, rule,
+                Template(day, "title", $"{where}.title", FamilyDays.DefaultTitle),
+                On(day, "reminder", $"{where}.reminder", true),
+                Number(day, "weeks_before", $"{where}.weeks_before", key == "valentines_day" ? 1 : 4, 1, 12),
+                Template(day, "reminder_title", $"{where}.reminder_title", FamilyDays.DefaultReminderTitle),
+                match,
+                Str(day, "calendar", $"{where}.calendar", allowEmpty: true) ?? calendar,
+                Template(day, "body", $"{where}.body", body),
+                Template(day, "reminder_body", $"{where}.reminder_body", reminderBody)));
+        }
+        return new FamilyDays(country ?? "", categories, sensitivity, reminderAt, minutes, popup, days);
     }
 
     public static string CreateDefault(string? path, Func<string, string?>? env = null)

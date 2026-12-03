@@ -17,6 +17,19 @@ public interface ICalendar
     void Update(string id, JsonObject body);
 
     void Delete(string id);
+
+    /// <summary>The owner's own calendars (not other people's shared with them), the default marked.</summary>
+    IReadOnlyList<CalendarInfo> Calendars();
+
+    /// <summary>Every event in one calendar from first to last, with the tool's properties (the family days' too).</summary>
+    IReadOnlyList<CalEvent> CalendarEvents(CalendarInfo calendar, DateOnly first, DateOnly last);
+
+    /// <summary>A family day's entry, created in a calendar and stamped with its own property (value: "2027-03-07
+    /// mothers_day") and the hash of what was written. Sent once, as <see cref="Create"/>.</summary>
+    string CreateFamily(string calendarId, JsonObject body, string property);
+
+    /// <summary>A family day's entry rewritten, stamped again.</summary>
+    void UpdateFamily(string id, JsonObject body, string property);
 }
 
 /// <summary>Your Outlook calendar through Microsoft Graph (Calendars.ReadWrite). An entry is calendar-bank-holidays' only if it
@@ -29,6 +42,9 @@ public sealed class GraphCalendar(GraphClient graph, TimeZoneInfo zone) : ICalen
     public const string PropertySet = "{2c8e5b41-7d3a-4f19-a6e2-91b0d4c37f58}";   // calendar-bank-holidays' own; never change it
     public const string DayProp = $"String {PropertySet} Name calendar-bank-holidays.day";
     public const string HashProp = $"String {PropertySet} Name calendar-bank-holidays.hash";
+    /// <summary>A family day's entry (0.8.0): its own property, so a version before 0.8.0, which treats any entry with
+    /// DayProp as a bank holiday's, never sees one as its own.</summary>
+    public const string FamilyProp = $"String {PropertySet} Name calendar-bank-holidays.family";
 
     private const string Select = "subject,start,end,isAllDay,isOrganizer,attendees,isCancelled";
 
@@ -61,6 +77,49 @@ public sealed class GraphCalendar(GraphClient graph, TimeZoneInfo zone) : ICalen
     public void Delete(string id) =>
         graph.RequestAsync($"/me/events/{Uri.EscapeDataString(id)}", HttpMethod.Delete, null, Scopes, Headers).GetAwaiter().GetResult();
 
+    public IReadOnlyList<CalendarInfo> Calendars()
+    {
+        var all = graph.PagesAsync("/me/calendars?$select=id,name,isDefaultCalendar,owner&$top=100", Scopes, Headers)
+            .ToBlockingEnumerable().OfType<JsonObject>().ToList();
+        var defaultId = all.FirstOrDefault(c => c["isDefaultCalendar"] is JsonValue v && v.TryGetValue<bool>(out var d) && d) is { } dc
+            ? Text(dc, "id")
+            : Text(graph.RequestAsync("/me/calendar?$select=id", HttpMethod.Get, null, Scopes, Headers).GetAwaiter().GetResult(), "id");
+        string? Owner(JsonObject c) => c["owner"] is JsonObject o ? Text(o, "address")?.ToLowerInvariant() : null;
+        var me = all.FirstOrDefault(c => Text(c, "id") == defaultId) is { } mine ? Owner(mine) : null;
+        // The owner's own: those with the default calendar's owner (a calendar shared with them has its owner's).
+        return all.Where(c => Text(c, "id") is { Length: > 0 } && (me is null || Owner(c) is null || Owner(c) == me))
+            .Select(c => new CalendarInfo(Text(c, "id")!, Text(c, "name") ?? "", Text(c, "id") == defaultId))
+            .OrderBy(c => c.IsDefault ? 0 : 1).ToList();
+    }
+
+    public IReadOnlyList<CalEvent> CalendarEvents(CalendarInfo calendar, DateOnly first, DateOnly last)
+    {
+        var expand = Uri.EscapeDataString($"singleValueExtendedProperties($filter=id eq '{DayProp}' or id eq '{HashProp}' or id eq '{FamilyProp}')");
+        var url = $"/me/calendars/{Uri.EscapeDataString(calendar.Id)}/calendarView?startDateTime={Utc(first)}&endDateTime={Utc(last.AddDays(1))}&$select={Select}&$expand={expand}&$top=250";
+        return graph.PagesAsync(url, Scopes, Headers).ToBlockingEnumerable().OfType<JsonObject>().Select(o => Read(o) with { CalendarId = calendar.Id }).ToList();
+    }
+
+    public string CreateFamily(string calendarId, JsonObject body, string property)
+    {
+        var reply = graph.RequestAsync($"/me/calendars/{Uri.EscapeDataString(calendarId)}/events", HttpMethod.Post, FamilyStamped(body, property), Scopes, Headers)
+            .GetAwaiter().GetResult();
+        return Text(reply, "id") ?? "";
+    }
+
+    public void UpdateFamily(string id, JsonObject body, string property) =>
+        graph.RequestAsync($"/me/events/{Uri.EscapeDataString(id)}", HttpMethod.Patch, FamilyStamped(body, property), Scopes, Headers,
+            policy: GraphRetryPolicy.Read).GetAwaiter().GetResult();
+
+    /// <summary>A family day's entry with its own property and the hash, never DayProp.</summary>
+    public static JsonObject FamilyStamped(JsonObject body, string property)
+    {
+        var output = (JsonObject)body.DeepClone();
+        output["singleValueExtendedProperties"] = new JsonArray(
+            new JsonObject { ["id"] = FamilyProp, ["value"] = property },
+            new JsonObject { ["id"] = HashProp, ["value"] = Planner.Digest(body) });
+        return output;
+    }
+
     public static JsonObject Stamped(JsonObject body)
     {
         var output = (JsonObject)body.DeepClone();
@@ -89,6 +148,7 @@ public sealed class GraphCalendar(GraphClient graph, TimeZoneInfo zone) : ICalen
             OwnedDay = owned,
             OwnedKind = kind,
             Hash = props.GetValueOrDefault(HashProp, ""),
+            FamilyKey = props.TryGetValue(FamilyProp, out var family) && family.Length > 0 ? family : null,
         };
     }
 

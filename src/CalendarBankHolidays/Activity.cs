@@ -36,6 +36,25 @@ internal static class Activity
         });
     }
 
+    /// <summary>A line for a family day's entry a run added, updated or removed (0.8.0): rule the day's key
+    /// (mothers_day, or mothers_day_reminder), private, as it's personal. Never throws.</summary>
+    public static void FamilyChanged(Config config, Func<DateTime> now, System.Action<string> log, FamilyPlan p, string? item, bool unconfirmed = false)
+    {
+        var title = p.Want is { } want ? (string)want["subject"]! : p.Have!.Subject;
+        Write(config, now, log, new JournalEntry
+        {
+            Tool = Tool,
+            What = p.Action switch { Action.Create => "add", Action.Update => "update", _ => "remove" },
+            By = By.Auto,
+            Subject = $"{title}, {p.When.ToString("ddd d MMM yyyy", En)}",
+            Rule = p.Key,
+            Why = p.Note is { Length: > 0 } note ? $"{p.Name}: {note}" : p.Name,
+            Item = item,
+            Outcome = unconfirmed ? JournalEntry.Unconfirmed : null,
+            Sensitivity = ActivityJournal.Sensitivity.Private,
+        });
+    }
+
     /// <summary>A line for an entry `remove` took out. Never throws.</summary>
     public static void Removed(Config config, Func<DateTime> now, System.Action<string> log, CalEvent e) =>
         Write(config, now, log, new JournalEntry
@@ -43,8 +62,9 @@ internal static class Activity
             Tool = Tool,
             What = "remove",
             By = By.Hand,
-            Subject = $"{e.Subject}, {e.OwnedDay!.Value.ToString("ddd d MMM yyyy", En)}",
+            Subject = $"{e.Subject}, {(e.OwnedDay ?? DateOnly.FromDateTime(e.Start)).ToString("ddd d MMM yyyy", En)}",
             Rule = "by hand",
+            Sensitivity = e.FamilyKey is null ? ActivityJournal.Sensitivity.Normal : ActivityJournal.Sensitivity.Private,
             Why = "calendar-bank-holidays remove",
             Item = e.Id,
             // Undone by a run, which writes them all again (at once: `plan` shows what it would write).

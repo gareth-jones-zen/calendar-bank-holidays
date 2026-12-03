@@ -16,6 +16,13 @@ public sealed record CalEvent(string Id, string Subject, DateTime Start, DateTim
     public DateOnly? OwnedDay { get; init; }
     public Kind OwnedKind { get; init; }
     public string Hash { get; init; } = "";
+
+    /// <summary>A family day's entry (0.8.0): its own property's value, "2027-03-07 mothers_day" (or
+    /// "..._reminder"). A separate property, so an older version sees it as someone else's and never touches it.</summary>
+    public string? FamilyKey { get; init; }
+
+    /// <summary>The calendar it was read from (family days' reads; "" for the bank holidays' read of the default).</summary>
+    public string CalendarId { get; init; } = "";
 }
 
 public enum Action { Keep, Create, Update, Adopt, Delete, Skip }

@@ -2,7 +2,8 @@
 
 Keeps every bank holiday for the months ahead in your Outlook calendar, from
 [GOV.UK's list](https://www.gov.uk/bank-holidays.json), so you never type them in, and anything that reads your
-calendar sees the same days. Outlook's own holiday calendar is an import that goes stale, mixes regions (Northern
+calendar sees the same days. **And, if you want them, Mother's Day, Father's Day and Valentine's Day**, each with a
+reminder a few weeks before to get a card and present ([Family days](#family-days-080), 0.8.0). Outlook's own holiday calendar is an import that goes stale, mixes regions (Northern
 Ireland's days turn up for England), and puts a holiday on the weekend rather than its substitute day.
 
 **What it writes is up to you**, as people differ: an **all-day entry** naming the day (on by default, and not
@@ -81,6 +82,134 @@ Windows (x64) only; nothing else is needed.
   "couldn't confirm ... may have gone"), and the next run reads the calendar back by the hidden property: an entry that
   landed is kept, one that didn't is added, and a second one for a day is removed.
 
+## Family days (0.8.0)
+
+**Mother's Day, Father's Day and Valentine's Day**, each an all-day entry on the day and a reminder some weeks before
+to get a card and present, from your country's dates. **Off unless the settings have a `[family_days]` section**, so
+an upgrade adds nothing you didn't ask for; not everyone marks these days, so each is switched off with one line.
+
+```
+Family days (GB, in the default calendar):
+  Fri 05 Feb 2027  reminder  12:00    Get a Mother's Day card and present   add
+  Fri 05 Feb 2027  reminder  12:30    Get a Valentine's Day card and present  add
+  Sun 14 Feb 2027  day       all day  Valentine's Day                       add
+  Sun 07 Mar 2027  day       all day  Mother's Day                          add
+  Fri 21 May 2027  reminder  12:00    Get a Father's Day card and present   add
+  Sun 20 Jun 2027  day       all day  Father's Day                          add
+```
+
+- **The day:** an all-day entry, **shown as free, private, no pop-up**, titled the day's name. Never the "Bank
+  holiday" or "Holiday" categories, which other tools read as days off.
+- **The reminder:** a **30-minute slot at 12:00, shown as free, private, with a pop-up 15 minutes before**, on the
+  date `weeks_before` weeks before the day, or **the working day before that** when it isn't one (for a Sunday, the
+  Friday; a Friday that's a bank holiday, from this tool's own list, the Thursday). Working days are Monday to
+  Friday. Shown as free, so nothing that finds free time or checks double bookings counts it. `reminder_at = ""`
+  makes it an all-day entry with no pop-up (an all-day pop-up would fire the evening before). **Two reminders on one
+  day** (in 2027, Mother's Day's 4 weeks and Valentine's Day's 1 week are both Fri 5 Feb) **don't stack**: the second
+  goes in the next free half-hour (12:30), in the order Mother's Day, Father's Day, Valentine's Day.
+- **The months ahead are rolling**, as for the bank holidays: each day from today to `months_ahead` on, and its
+  reminder. **A first run after a reminder's date** (installed on 20 Feb, Mother's Day on 7 Mar) puts the reminder on
+  the next working day, if that's at least two days before the day, written once and left there; otherwise there's
+  none, and `plan` says why. Past entries are never touched.
+- **An entry of yours already there counts:** no day entry where any entry on the day matches the day's `match`
+  pattern ("Mothering Sunday"), and no reminder where an entry of yours in the 8 weeks before matches it ("Get
+  Mother's Day card"; "Collect mum" doesn't), **looked for in all your own calendars**, not only the one it writes
+  in. Case and the kind of apostrophe don't matter.
+- **Your edits are kept, and a deletion stays deleted** (unlike the bank holidays, which are put back): retitle the
+  day "Mother's Day: lunch at the Fox", or delete the reminder once the card's bought, and the next run leaves it.
+  The state file records each entry written (the day, the kind, its id, how it looked); one gone from the calendar
+  isn't written again. **A change of settings** (the text, the time, the category) **rewrites the tool's own future
+  entries, never one you've changed.** A lost state file can bring back a deleted future entry.
+- **Which calendar:** `calendar`, an Outlook calendar of yours by name; `""` (the default) is your default calendar.
+  A name that isn't one of yours is a settings error listing yours. **Changing it moves the future entries** at the
+  next run (written in the new calendar first, then removed from the old; `max_deletes` applies). No new permission:
+  Calendars.ReadWrite covers your other calendars.
+- **Switching a day, or its reminder, off** takes its future entries out at the next run; a day whose date changes
+  (a new country or rule) moves. **A day without its own section is off.** `enabled = false` at the top stops the
+  whole tool; **`remove` takes out the family days' entries too**, in any of your calendars (and forgets the record,
+  so a run puts them back). Deleting the `[family_days]` section leaves the entries where they are: switch the days
+  off first. `max_deletes` counts the bank holidays' removals and these together.
+- **Its own marker:** each entry carries the tool's hidden property set, but **a separate property**
+  (`calendar-bank-holidays.family`, value the day and the kind: `2027-03-07 mothers_day` or
+  `2027-03-07 mothers_day_reminder`) and the hash of what was written. A version before 0.8.0 treats any entry with
+  its day property as a bank holiday's, and would remove one that isn't; these don't carry it, so **an older version
+  (a rollback) sees them as yours and never touches them**. It does refuse a settings file with `[family_days]` in it,
+  though (an unknown setting): take the section out to roll back.
+- **Nobody is invited** (no attendees, ever) and **private**, so colleagues who can see your calendar see "Private
+  appointment".
+- **Reads:** only with the section there, the run also lists your calendars and reads each from 90 days back to
+  `months_ahead` on (for the skip check and its own entries); a create is sent once, as for the bank holidays.
+
+### The dates
+
+| `country` | Mother's Day | Father's Day | Valentine's Day |
+|---|---|---|---|
+| `GB`, `IE` | Mothering Sunday: the 4th Sunday in Lent, 3 weeks before Easter (`easter-21`) | 3rd Sunday in June | 14 February |
+| `US`, `CA`, `IN`, `NL` | 2nd Sunday in May | 3rd Sunday in June | 14 February |
+| `AU`, `NZ` | 2nd Sunday in May | 1st Sunday in September | 14 February |
+| `DE` | 2nd Sunday in May | Ascension Day, Easter + 39 (Vatertag) | 14 February |
+| `IT` | 2nd Sunday in May | 19 March | 14 February |
+| `ES` | 1st Sunday in May | 19 March | 14 February |
+| `FR` | Last Sunday in May; the 1st Sunday in June when that's Whit Sunday (next in 2034: Sun 4 Jun) | 3rd Sunday in June | 14 February |
+
+Easter is the Gregorian computus (the anonymous algorithm). The tests pin every built-in country's dates for 2026 to
+2030, and France's 2034. **The name** (`{name}`) is the English one everywhere ("Mother's Day"); set `title` for
+another ("Mothering Sunday", "Fête des mères"). The default `match` adds the country's own name where it has one
+(Muttertag, Moederdag, fête des mères, festa della mamma, día de la madre, and the fathers' and Valentine's).
+
+**Sources** (checked 3 Dec 2026):
+- **US:** set in law: 36 U.S.C. §117, "The second Sunday in May is Mother's Day"
+  ([law.cornell.edu/uscode/text/36/117](https://www.law.cornell.edu/uscode/text/36/117)) and §109, "The third Sunday
+  in June is Father's Day" ([law.cornell.edu/uscode/text/36/109](https://www.law.cornell.edu/uscode/text/36/109)).
+- **FR:** Code de l'action sociale et des familles, article D. 215-2: "La fête des mères est fixée au dernier dimanche
+  de mai. Si cette date coïncide avec celle de la Pentecôte, la fête des mères a lieu le premier dimanche de juin."
+  ([Légifrance](https://www.legifrance.gouv.fr/jorf/article_jo/JORFARTI000001868856)). Father's Day in France is
+  custom, not law.
+- **GB, IE:** Mothering Sunday, the fourth Sunday in Lent
+  ([timeanddate.com](https://www.timeanddate.com/holidays/uk/mothering-sunday),
+  [officeholidays.com](https://www.officeholidays.com/holidays/united-kingdom/mothering-sunday)).
+- **DE:** Muttertag, the 2nd Sunday in May, isn't set in law ("Der Muttertag ist nicht gesetzlich verankert",
+  [de.wikipedia.org/wiki/Muttertag](https://de.wikipedia.org/wiki/Muttertag)); moving it when it falls on Whit Sunday
+  is a florists' convention only (2008 kept it on the day), so the tool doesn't (next: 2035). Vatertag is Ascension
+  Day, a public holiday.
+- **CA, IN, NL, AU, NZ, IT, ES** (none set in law), and a second source for the others: Wikipedia's date tables,
+  [Mother's Day](https://en.wikipedia.org/wiki/Mother%27s_Day) and
+  [Father's Day](https://en.wikipedia.org/wiki/Father%27s_Day).
+
+A country not in the table needs a `rule` for each day it has on; an explicit `rule` overrides the country's:
+`easter-21`, `easter+39`, `2nd sunday may` (1st to 4th, or `last`; the month in full or its first three letters),
+`last sunday may unless whit sunday`, or a date, `03-19`.
+
+### The settings
+
+```toml
+[family_days]
+country = "GB"                  # whose dates: the table above; or a rule for each day
+calendar = ""                   # an Outlook calendar of yours by name; "" the default calendar
+categories = []                 # e.g. ["Personal"]
+sensitivity = "private"         # or normal, personal, confidential
+reminder_at = "12:00"           # the reminder's slot; "" for an all-day reminder
+reminder_minutes = 30           # 5 to 240
+popup = true                    # the reminder pops up 15 minutes before; the day's entry never does
+# body = "..."                  # the day's entry's text (default: who wrote it, and where to switch it off)
+# reminder_body = "..."         # the reminder's (default: "{name} is {date}. ...")
+
+[family_days.mothers_day]       # and [family_days.fathers_day], [family_days.valentines_day]: the same keys
+enabled = true                  # a day without its section is off
+title = "{name}"
+reminder = true
+weeks_before = 4                # 1 to 12; Valentine's Day's default is 1
+reminder_title = "Get a {name} card and present"
+# rule = "easter-21"            # only to override the country
+# match = "mother'?s day|mothering sunday"   # an entry already there that counts as this one
+# calendar = "Family"           # this day only
+# body = "..."                  # this day only; reminder_body too
+```
+
+**Text is read strictly:** `{name}` is the day's name and `{date}` its date ("Sun 7 Mar"); any other `{placeholder}`
+is a settings error naming the setting, as is an unknown key, a `weeks_before` outside 1 to 12, a `reminder_at` that
+isn't `HH:MM` or `""`, a `rule` or `match` that doesn't read, or a country it doesn't know for a day without a rule.
+
 ## The shared activity journal (0.6.0)
 
 With **`journal_file`** set (top level, or in the base file so every tool shares it: by convention
@@ -104,7 +233,8 @@ away" view. Without it, nothing is written (the default).
   the reason for a removal (`not a bank holiday`, `switched off`, `a second one for the day`) or the entry of yours
   taken over;
   `item` is the event id.
-- **Every line is `"sensitivity": "normal"`**: bank holidays are public.
+- **A bank holiday's line is `"sensitivity": "normal"`** (they're public); **a family day's is `"private"`**, its
+  `rule` the day's key (`mothers_day`, or `mothers_day_reminder`).
 - **Writing it never fails the run**: a problem is logged (`journal: couldn't write to ...`) and the run carries on.
 
 ## Commands
@@ -112,7 +242,7 @@ away" view. Without it, nothing is written (the default).
 ```
 calendar-bank-holidays plan               each bank holiday, and what a run would change
 calendar-bank-holidays run [--dry-run]    make the calendar match
-calendar-bank-holidays remove [--dry-run] take out its entries from today on
+calendar-bank-holidays remove [--dry-run] take out its entries from today on (family days' too)
 calendar-bank-holidays autostart on       run daily and at logon (off, restart, status)
 calendar-bank-holidays sign-in            sign in to Microsoft (once; opens a browser)
 calendar-bank-holidays config             create the settings file (if missing) and say where it is
@@ -165,6 +295,9 @@ subjects = '^\s*bank holiday\b'   # "" to take over nothing (only ever as the bl
 
 [schedule]                        # when the task runs: see below
 daily_at = "07:00"
+
+[family_days]                     # optional (0.8.0): see "Family days"
+country = "GB"
 ```
 
 ### [schedule]
