@@ -94,6 +94,26 @@ public sealed class SettleTests : IDisposable
     }
 
     [Fact]
+    public void Graph_throttling_just_after_waking_is_held_and_the_run_goes_through()
+    {
+        // 3 Dec 2026: a 429 on GET /me/calendarView seconds after a wake, when every tool runs at once. Through the
+        // run's own Settle options (the task limit's Classify), as a scheduled run has them.
+        var tries = 0;
+        var (code, error) = Run("", () => Feed, _ => ++tries < 3
+            ? throw new GraphRequestException(System.Net.HttpStatusCode.TooManyRequests, "GET", "/me/calendarView",
+                """{"error":{"code":"TooManyRequests","message":"ApplicationThrottled"}}""", TimeSpan.FromSeconds(10))
+            : calendar, taskLimit: true);
+        Assert.True(code == 0, error);
+        Assert.Equal(3, tries);
+        Assert.Equal([TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30)], waits);
+        Assert.Contains("settle: held, not notified: run failed", Log);
+        Assert.Contains("(throttled: ", Log);
+        Assert.Contains("settle: run worked on try 3", Log);
+        Assert.Empty(notes);
+        Assert.Single(calendar.Writes);
+    }
+
+    [Fact]
     public void A_sign_in_still_failing_after_the_window_is_notified_once_with_when_it_started()
     {
         var (code, _) = Run("", () => Feed, _ => throw new SignInNeededException("No cached sign-in."));

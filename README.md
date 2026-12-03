@@ -66,7 +66,9 @@ Windows (x64) only; nothing else is needed.
   Settle): after 15 seconds, then every 30, until it works or `settle_minutes` (default 5) have passed, and never later than three minutes into the run, so the last try and its notification finish inside the task's five-minute limit. Each held try
   is one log line (`settle: held, not notified: ...`); only a failure still there after the window counts, and its
   log line and notification add when it started ("also failing since 08:44, just after waking"). At any other time a
-  failure counts at once, as before. The state file and the list's copy are replaced with a retry if another program
+  failure counts at once, as before. Graph throttling (a 429, or a 503 with a `Retry-After`) is held the same way
+  (0.7.3): every tool runs at once on a wake, and Graph's own tries now wait at most a minute for its `Retry-After`.
+  The state file and the list's copy are replaced with a retry if another program
   has them open for a moment, and a replace that still fails names the file.
 - **A write that may have reached Microsoft is never resent.** Reads, updates and removals are retried on a 429, a
   5xx or a dropped connection (an update rewrites one of its own entries, or a taken-over one of yours with no
