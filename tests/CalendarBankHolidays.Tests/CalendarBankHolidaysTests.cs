@@ -475,6 +475,41 @@ public sealed class CalendarBankHolidaysTests : IDisposable
         Assert.Contains(message, error);
     }
 
+    /// <summary>A task whose every change Task Scheduler refuses.</summary>
+    private sealed class RefusingTask(TaskChangeException refusal) : ITask
+    {
+        public string Name => "calendar-bank-holidays run";
+        public string Enable(string exe, IReadOnlyList<string> args, string? workingDir) => throw refusal;
+        public string Enable(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule) => throw refusal;
+        public bool Disable() => throw refusal;
+        public bool Stop() => throw refusal;
+        public bool Restart() => throw refusal;
+        public IReadOnlyDictionary<string, string>? Status() => null;
+    }
+
+    [Fact]
+    public void A_refused_autostart_on_is_one_line_and_exit_1()
+    {
+        task = new RefusingTask(new TaskChangeException("Couldn't create the task: Access is denied", retry: true));
+        var (code, output, error) = Run(Settings, "autostart", "on");
+        Assert.Equal(1, code);
+        Assert.Equal("", output);
+        Assert.Equal("Couldn't create the task: Access is denied. Run `autostart on` again in a minute.\n", error);
+    }
+
+    [Fact]
+    public void Another_copys_task_and_a_refused_off_or_restart_are_one_line_too()
+    {
+        task = new RefusingTask(new TaskOwnedElsewhereException("calendar-bank-holidays run", "\\", @"C:\other\calendar-bank-holidays.exe", "It runs another copy's exe."));
+        var (code, _, error) = Run(Settings, "autostart", "on");
+        Assert.Equal((1, "It runs another copy's exe.\n"), (code, error));
+        task = new RefusingTask(new TaskChangeException("Couldn't remove the task: busy", retry: true));
+        (code, _, error) = Run(Settings, "autostart", "off");
+        Assert.Equal((1, "Couldn't remove the task: busy. Run `autostart off` again in a minute.\n"), (code, error));
+        (code, _, error) = Run(Settings, "autostart", "restart");
+        Assert.Equal((1, "Couldn't remove the task: busy. Run `autostart restart` again in a minute.\n"), (code, error));
+    }
+
     [Fact]
     public void Status_says_when_the_task_no_longer_matches_its_schedule()
     {
