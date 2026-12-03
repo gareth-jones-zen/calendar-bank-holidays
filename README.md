@@ -68,6 +68,10 @@ Windows (x64) only; nothing else is needed.
   log line and notification add when it started ("also failing since 08:44, just after waking"). At any other time a
   failure counts at once, as before. Graph throttling (a 429, or a 503 with a `Retry-After`) is held the same way
   (0.7.3): every tool runs at once on a wake, and Graph's own tries now wait at most a minute for its `Retry-After`.
+  From 0.7.4 that throttling is mostly avoided: at most three Outlook requests are in flight at once across all the
+  tools (background-tools-lib's cap; Exchange allows about four per app per mailbox), so this tool's calendar reads
+  and writes each wait for a slot, held for the call alone; a wait over 5 seconds is logged, and after 2 minutes the
+  call goes ahead anyway.
   The state file and the list's copy are replaced with a retry if another program
   has them open for a moment, and a replace that still fails names the file.
 - **A write that may have reached Microsoft is never resent.** Reads, updates and removals are retried on a 429, a
