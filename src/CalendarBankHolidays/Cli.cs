@@ -22,8 +22,9 @@ public sealed class CliHost
         "Keeps the bank holidays in your calendar (calendar-bank-holidays run).");
     public string ProgramDir { get; init; } = AppContext.BaseDirectory;
     public bool Lock { get; init; } = true;
-    /// <summary>How a run retries just after a wake or logon (background-tools-lib's Settle); the machine's own by default.</summary>
-    public SettleOptions Settle { get; init; } = new() { What = "run" };
+    /// <summary>How a run retries just after a wake or logon (background-tools-lib's Settle): the machine's own wakes,
+    /// within the task's time limit.</summary>
+    public SettleOptions Settle { get; init; } = Cli.RunSettle(Cli.TaskTimeLimit);
 }
 
 /// <summary>calendar-bank-holidays: every bank holiday for the months ahead in your calendar, from GOV.UK's list. Exit codes: 0
@@ -71,6 +72,32 @@ public static class Cli
 
     /// <summary>A run that stopped itself rather than write something that looks wrong.</summary>
     public sealed class SafetyStop(string message) : Exception(message);
+
+    /// <summary>How long the scheduled task lets a run take before Task Scheduler stops it.</summary>
+    public static readonly TimeSpan TaskTimeLimit = TimeSpan.FromMinutes(5);
+
+    /// <summary>Settle's options for a run: no try is held once the run has gone on for two minutes less than the task's
+    /// time limit (less the next wait), so the last try, and its notification, finish before Task Scheduler stops the run.
+    /// Without it a failure that lasts the whole settling window (an expired sign-in at logon) could be stopped
+    /// mid-run and never notified.</summary>
+    public static SettleOptions RunSettle(TimeSpan taskLimit, Func<TimeSpan>? elapsed = null, Settling? settling = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        if (elapsed is null)
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            elapsed = () => started.Elapsed;
+        }
+        var budget = taskLimit - TimeSpan.FromMinutes(2);
+        var options = new SettleOptions();
+        return new SettleOptions
+        {
+            What = "run",
+            Settling = settling,
+            Delay = delay,
+            Classify = error => elapsed() + options.RetryEvery <= budget ? Transient.Kind(error) : TransientKind.None,
+        };
+    }
 
     public static int Run(IReadOnlyList<string> argv, CliHost? host = null)
     {
@@ -330,7 +357,7 @@ public static class Cli
             case "on":
                 var background = Path.Combine(host.ProgramDir, BackgroundExe);
                 var exe = File.Exists(background) ? background : Path.Combine(host.ProgramDir, "calendar-bank-holidays.exe");
-                var schedule = config.Schedule.ToTaskSchedule(TaskKind.Job, TimeSpan.FromMinutes(5));
+                var schedule = config.Schedule.ToTaskSchedule(TaskKind.Job, TaskTimeLimit);
                 var line = task.Enable(exe, ["--config", config.Path, "run"], Path.GetDirectoryName(config.Path), schedule);
                 host.Out.WriteLine($"Autostart is on: '{TaskName}' runs {Describe(config.Schedule)}, and has run now. GOV.UK's list is read at most once a day.\n  {line}");
                 return 0;
