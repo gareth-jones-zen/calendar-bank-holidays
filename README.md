@@ -73,6 +73,12 @@ Windows (x64) only; nothing else is needed.
   tools (background-tools-lib's cap; Exchange allows about four per app per mailbox), so this tool's calendar reads
   and writes each wait for a slot, held for the call alone; a wait over 5 seconds is logged, and after 2 minutes the
   call goes ahead anyway.
+  **From 0.8.1 each calendar is read once a run**: with `[family_days]`, the default calendar's one read serves the
+  bank holidays and the family days (it was read twice), and the family days' reads start 90 days before the nearest
+  day rather than 90 days before today (from today when no day is that close). A daily run on a busy calendar
+  (about 1,000 events a year) went from 38-46 seconds to about 20; every write is still sent once, after every read.
+  Each run's done line in the log says how long it took ("... 3 already there (took 19.8 s)"), and Graph's retries,
+  slow calls and waits for an Outlook slot are logged there too.
   The state file and the list's copy are replaced with a retry if another program
   has them open for a moment, and a replace that still fails names the file.
 - **A write that may have reached Microsoft is never resent.** Reads, updates and removals are retried on a 429, a
@@ -137,7 +143,8 @@ Family days (GB, in the default calendar):
   though (an unknown setting): take the section out to roll back.
 - **Nobody is invited** (no attendees, ever) and **private**, so colleagues who can see your calendar see "Private
   appointment".
-- **Reads:** only with the section there, the run also lists your calendars and reads each from 90 days back to
+- **Reads:** only with the section there, the run also lists your calendars and reads each, once (the default
+  calendar's read serves the bank holidays too, 0.8.1), from 90 days before the nearest day (or today, if later) to
   `months_ahead` on (for the skip check and its own entries); a create is sent once, as for the bank holidays.
 
 ### The dates

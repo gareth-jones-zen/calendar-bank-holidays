@@ -25,6 +25,8 @@ public sealed class CliHost
     /// <summary>How a run retries just after a wake or logon (background-tools-lib's Settle): the machine's own wakes,
     /// within the task's time limit.</summary>
     public SettleOptions Settle { get; init; } = Cli.RunSettle(Cli.TaskTimeLimit);
+    /// <summary>How long the run has taken, for its done line in the log (0.8.1); null: timed from the start of Cli.Run.</summary>
+    public Func<TimeSpan>? Elapsed { get; init; }
 }
 
 /// <summary>calendar-bank-holidays: every bank holiday for the months ahead in your calendar, from GOV.UK's list. Exit codes: 0
@@ -103,6 +105,8 @@ public static class Cli
     public static int Run(IReadOnlyList<string> argv, CliHost? host = null)
     {
         host ??= new CliHost();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var elapsed = host.Elapsed ?? (() => started.Elapsed);
         Options options;
         try
         {
@@ -143,8 +147,8 @@ public static class Cli
                 using var held = host.Lock ? Locks.Exclusive("calendar-bank-holidays-" + Locks.Key(loaded.Path), 300) : null;
                 return options.Command switch
                 {
-                    "plan" => Apply(loaded, host, dryRun: true, show: true),
-                    "run" => Apply(loaded, host, options.DryRun, show: options.DryRun),
+                    "plan" => Apply(loaded, host, dryRun: true, show: true, elapsed),
+                    "run" => Apply(loaded, host, options.DryRun, show: options.DryRun, elapsed),
                     _ => Remove(loaded, host, options.DryRun),
                 };
             }
@@ -173,7 +177,7 @@ public static class Cli
         }
     }
 
-    private static int Apply(Config config, CliHost host, bool dryRun, bool show)
+    private static int Apply(Config config, CliHost host, bool dryRun, bool show, Func<TimeSpan> elapsed)
     {
         var log = dryRun ? (_ => { }) : Logger.Create(config.LogFile, null, clock: host.Now);
         if (!config.Enabled)
@@ -194,15 +198,22 @@ public static class Cli
         if (note.Contains("couldn't", StringComparison.Ordinal))
             log(note);
         var calendar = host.Calendar(config);
-        var plans = Planner.Plan(config, holidays, calendar.Events(first, last), first, last);
-        // [family_days] (0.8.0): read only when the section is there, so a folder without it sees no new calls.
+        // Each calendar is read once (0.8.1). [family_days] (0.8.0) lists the calendars, and reads them, only when the
+        // section is there; then the default calendar's one read, from the family days' first day needed, serves the
+        // bank holidays too (until 0.8.1 it was read twice). Everything is read before anything is written.
+        var calendars = config.FamilyDays is not null ? calendar.Calendars() : null;
+        var home = calendars?.FirstOrDefault(c => c.IsDefault);
+        var familyFrom = config.FamilyDays is { } settings ? FamilyPlanner.ReadFrom(settings, first, last) : first;
+        var defaultEvents = calendar.Events(home is null ? first : familyFrom, last);
+        var plans = Planner.Plan(config, holidays, Within(defaultEvents, first, last), first, last);
         var family = new List<FamilyPlan>();
         var records = LoadState(config.StateFile)["family"]?.DeepClone() as JsonObject ?? [];
         if (config.FamilyDays is { } fd)
         {
-            var calendars = calendar.Calendars();
-            var events = calendars.SelectMany(c => calendar.CalendarEvents(c, first.AddDays(-FamilyPlanner.DaysBack), last)).ToList();
-            family = FamilyPlanner.Plan(config, fd, holidays, calendars, events, records, host.Now(), first, last);
+            var events = calendars!.SelectMany(c => c == home
+                ? defaultEvents.Select(e => e with { CalendarId = c.Id })
+                : calendar.CalendarEvents(c, familyFrom, last)).ToList();
+            family = FamilyPlanner.Plan(config, fd, holidays, calendars!, events, records, host.Now(), first, last);
         }
         var deletes = plans.Count(p => p.Action == Action.Delete) + family.Count(p => p.Action == Action.Delete);
         if (deletes > config.MaxDeletes)
@@ -321,9 +332,20 @@ public static class Cli
         {
             var done = summary.Replace(" to add", " added").Replace(" to take over", " taken over").Replace(" to update", " updated").Replace(" to remove", " removed");
             host.Out.WriteLine(done);
-            log(done);
+            log($"{done} (took {Took(elapsed())})");
         }
         return 0;
+    }
+
+    /// <summary>"19.8 s": how long a run took, for its done line in the log (0.8.1).</summary>
+    internal static string Took(TimeSpan time) => $"{time.TotalSeconds.ToString("0.0", En)} s";
+
+    /// <summary>The events that overlap first to last (a read from earlier serves the bank holidays too).</summary>
+    internal static List<CalEvent> Within(IReadOnlyList<CalEvent> events, DateOnly first, DateOnly last)
+    {
+        var from = first.ToDateTime(TimeOnly.MinValue);
+        var to = last.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        return events.Where(e => e.Start < to && (e.End > from || e.Start >= from)).ToList();
     }
 
     /// <summary>The family days' records saved, the rest of the state file read again first (GOV.UK's read day and the
@@ -400,10 +422,17 @@ public static class Cli
         var log = dryRun ? (_ => { }) : Logger.Create(config.LogFile, null, clock: host.Now);
         var first = DateOnly.FromDateTime(host.Now());
         var calendar = host.Calendar(config);
-        var owned = calendar.Events(first, first.AddMonths(37)).Where(e => e.OwnedDay is not null).ToList();
-        // Family days' entries too (0.8.0), in any of the owner's calendars, with or without [family_days].
-        foreach (var c in calendar.Calendars())
-            owned.AddRange(calendar.CalendarEvents(c, first, first.AddMonths(37)).Where(e => e.FamilyKey is not null && DateOnly.FromDateTime(e.Start) >= first));
+        var events = calendar.Events(first, first.AddMonths(37));
+        var owned = events.Where(e => e.OwnedDay is not null).ToList();
+        // Family days' entries too (0.8.0), in any of the owner's calendars, with or without [family_days]; the default
+        // calendar's from the read above (0.8.1), which carries their property.
+        bool Future(CalEvent e) => e.FamilyKey is not null && DateOnly.FromDateTime(e.Start) >= first;
+        var calendars = calendar.Calendars();
+        var home = calendars.FirstOrDefault(c => c.IsDefault);
+        foreach (var c in calendars)
+            owned.AddRange(c == home
+                ? events.Where(e => e.OwnedDay is null && Future(e)).Select(e => e with { CalendarId = c.Id })
+                : calendar.CalendarEvents(c, first, first.AddMonths(37)).Where(Future));
         owned = owned.OrderBy(e => e.Start).ToList();
         var removedFamily = false;
         foreach (var e in owned)

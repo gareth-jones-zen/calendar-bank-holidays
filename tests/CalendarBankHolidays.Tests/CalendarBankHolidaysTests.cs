@@ -21,14 +21,23 @@ internal sealed class FakeCalendar : ICalendar
 
     private bool In(CalEvent e, string calendarId) => (e.CalendarId.Length == 0 ? DefaultId : e.CalendarId) == calendarId;
 
-    public IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last) =>
-        Items.Where(e => In(e, DefaultId) && e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue)).ToList();
+    /// <summary>Each calendar read, as Graph would get it: "default 2026-11-16..2027-12-03", "calendar cal-family ...".</summary>
+    public List<string> Reads { get; } = [];
+
+    public IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last)
+    {
+        Reads.Add($"default {first:yyyy-MM-dd}..{last:yyyy-MM-dd}");
+        return Items.Where(e => In(e, DefaultId) && e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue)).ToList();
+    }
 
     public IReadOnlyList<CalendarInfo> Calendars() => CalendarList;
 
-    public IReadOnlyList<CalEvent> CalendarEvents(CalendarInfo calendar, DateOnly first, DateOnly last) =>
-        Items.Where(e => In(e, calendar.Id) && e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue))
+    public IReadOnlyList<CalEvent> CalendarEvents(CalendarInfo calendar, DateOnly first, DateOnly last)
+    {
+        Reads.Add($"calendar {calendar.Id} {first:yyyy-MM-dd}..{last:yyyy-MM-dd}");
+        return Items.Where(e => In(e, calendar.Id) && e.End > first.ToDateTime(TimeOnly.MinValue) && e.Start < last.AddDays(1).ToDateTime(TimeOnly.MinValue))
             .Select(e => e with { CalendarId = calendar.Id }).ToList();
+    }
 
     public string CreateFamily(string calendarId, JsonObject body, string property)
     {
@@ -163,6 +172,7 @@ public sealed class CalendarBankHolidaysTests : IDisposable
     }
 
     private ITask? task;
+    private TimeSpan? took;
 
     private (int Code, string Out, string Err) Run(string settings, params string[] args)
     {
@@ -175,7 +185,7 @@ public sealed class CalendarBankHolidaysTests : IDisposable
         {
             Out = output, Err = errors, Env = _ => null, Now = () => now, Calendar = _ => calendar, Lock = false,
             Task = () => task ?? throw new InvalidOperationException("no task in this test"), ProgramDir = dir,
-            Notify = (title, _) => notes.Add(title), Settle = SettleTests.Off,
+            Notify = (title, _) => notes.Add(title), Settle = SettleTests.Off, Elapsed = took is { } t ? () => t : null,
             Download = _ =>
             {
                 downloads++;
@@ -288,6 +298,23 @@ public sealed class CalendarBankHolidaysTests : IDisposable
         Assert.Contains("update 2027-03-26 09:00-17:00 Bank holiday oof [Bank holiday]", calendar.Writes);
         Assert.Single(calendar.Items, e => e.OwnedDay == new DateOnly(2027, 3, 26) && e.OwnedKind == Kind.Block);
         Assert.Contains(calendar.Items, e => e.Subject == "Bank holiday drinks" && e.OwnedDay is null);
+    }
+
+    [Fact]
+    public void Without_family_days_the_default_calendar_is_read_once_from_today()
+    {
+        var (code, _, error) = Run(Both, "plan");
+        Assert.True(code == 0, error);
+        Assert.Equal(["default 2026-11-19..2027-11-19"], calendar.Reads);   // no [family_days]: no other calendar
+    }
+
+    [Fact]
+    public void A_runs_done_line_in_the_log_says_how_long_it_took()
+    {
+        took = TimeSpan.FromMilliseconds(19_840);
+        Assert.Equal(0, Run(Settings, "run").Code);
+        Assert.Contains("0 removed, 0 unchanged, 0 already there (took 19.8 s)", File.ReadAllText(Path.Combine(dir, "bh.log")));
+        Assert.Equal("47.0 s", Cli.Took(TimeSpan.FromSeconds(47)));
     }
 
     [Fact]

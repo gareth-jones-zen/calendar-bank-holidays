@@ -10,6 +10,7 @@ internal sealed class FakeGraph : HttpMessageHandler
 {
     private readonly Queue<Func<HttpResponseMessage>> answers = new();
     public List<string> Seen { get; } = [];
+    public List<string> Queries { get; } = [];
 
     public void Reply(HttpStatusCode status, string body = "{}") =>
         answers.Enqueue(() => new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
@@ -19,6 +20,7 @@ internal sealed class FakeGraph : HttpMessageHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
     {
         Seen.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+        Queries.Add(Uri.UnescapeDataString(request.RequestUri.Query));
         return Task.FromResult(answers.Dequeue()());
     }
 
@@ -74,6 +76,27 @@ public sealed class SendOnceTests
         graph.Reply(HttpStatusCode.OK, "{\"value\": []}");
         Assert.Empty(graph.Calendar().Events(new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 29)));
         Assert.Equal(2, graph.Seen.Count);
+    }
+
+    [Fact]
+    public void The_default_calendars_read_carries_all_three_properties_and_keeps_attendees_selected()
+    {
+        var graph = new FakeGraph();
+        graph.Reply(HttpStatusCode.OK, """
+            {"value": [{"id": "a", "subject": "Mother's Day", "isAllDay": true, "isOrganizer": true,
+              "start": {"dateTime": "2027-03-07T00:00:00.0000000"}, "end": {"dateTime": "2027-03-08T00:00:00.0000000"},
+              "attendees": [{"type": "required"}, {"type": "resource"}],
+              "singleValueExtendedProperties": [{"id": "String {2c8e5b41-7d3a-4f19-a6e2-91b0d4c37f58} Name calendar-bank-holidays.family", "value": "2027-03-07 mothers_day"}]}]}
+            """);
+        var read = Assert.Single(graph.Calendar().Events(new DateOnly(2027, 3, 1), new DateOnly(2027, 3, 31)));
+        Assert.Equal("2027-03-07 mothers_day", read.FamilyKey);   // 0.8.1: the default's one read serves the family days too
+        Assert.Equal(1, read.Attendees);                          // rooms aside
+        Assert.Equal(["GET /v1.0/me/calendarView"], graph.Seen);
+        // Graph leaves out the expanded properties when only simple fields are selected (4 Dec 2026): attendees, a
+        // complex field, must stay, or every entry of the tool's would look like someone else's.
+        Assert.Contains("$select=subject,start,end,isAllDay,isOrganizer,attendees,isCancelled&", graph.Queries[0]);
+        foreach (var property in new[] { "calendar-bank-holidays.day", "calendar-bank-holidays.hash", "calendar-bank-holidays.family" })
+            Assert.Contains(property, graph.Queries[0]);
     }
 
     [Fact]

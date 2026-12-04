@@ -231,6 +231,21 @@ public static class FamilyPlanner
     /// <summary>How far back the calendar is read: the longest reminder (12 weeks) and a little.</summary>
     public const int DaysBack = 90;
 
+    /// <summary>The first day the calendars are read from for the family days (0.8.1): DaysBack before the earliest
+    /// day switched on from first to last, or first when that's later. A day's reminder and an entry of yours that
+    /// counts as it fall within DaysBack before the day, so nothing earlier is needed, and when no day is within
+    /// DaysBack of today (most of the year) nothing before today is read at all. Until 0.8.1 every run read from
+    /// DaysBack before today.</summary>
+    public static DateOnly ReadFrom(FamilyDays settings, DateOnly first, DateOnly last)
+    {
+        var from = first;
+        foreach (var day in settings.Days.Where(d => d.Enabled))
+            for (var year = first.Year; year <= last.Year; year++)
+                if (day.Rule.In(year) is var d && d >= first && d <= last && d.AddDays(-DaysBack) < from)
+                    from = d.AddDays(-DaysBack);
+        return from;
+    }
+
     public static string PropertyValue(DateOnly day, string key) => $"{day:yyyy-MM-dd} {key}";
 
     /// <summary>The calendar a day's entries go in: the default calendar for "", else the owner's calendar of that name.</summary>

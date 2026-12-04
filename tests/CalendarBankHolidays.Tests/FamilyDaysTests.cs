@@ -408,6 +408,52 @@ public sealed class FamilyDaysTests : IDisposable
         Assert.Equal(6, FamilyWrites().Count);   // forgotten by remove, so not taken as deleted by the owner
     }
 
+    // ---- Reading each calendar once (0.8.1) ---------------------------------------------------------------------
+
+    [Fact]
+    public void Each_calendar_is_read_once_from_90_days_before_the_nearest_day()
+    {
+        // 3 Dec 2026: Valentine's Day (14 Feb) is the nearest day, so the read starts 90 days before it (16 Nov), not
+        // 90 days before today; the default calendar's one read serves the bank holidays and the family days.
+        calendar.CalendarList.Add(new CalendarInfo("cal-family", "Family", false));
+        calendar.Items.Add(FakeCalendar.Hand("Get Valentine's card and gift", "2027-02-12T12:00", "2027-02-12T12:30", calendar: "cal-family"));
+        var (code, output, error) = Run(Top + Family, "plan");
+        Assert.True(code == 0, error);
+        Assert.Equal(["default 2026-11-16..2027-12-03", "calendar cal-family 2026-11-16..2027-12-03"], calendar.Reads);
+        Assert.Contains("none added: \"Get Valentine's card and gift\" is already there", output);   // other calendars still count
+
+        // An entry of the tool's from before today, in the default calendar's read, is still seen as its own.
+        Run(Top + Family, "run");
+        now = new DateTime(2027, 2, 10, 7, 0, 0);   // the reminders (5 Feb) have passed
+        calendar.Reads.Clear();
+        calendar.Writes.Clear();
+        (code, output, error) = Run(Top + Family, "plan");
+        Assert.True(code == 0, error);
+        Assert.Equal(["default 2026-11-16..2028-02-10", "calendar cal-family 2026-11-16..2028-02-10"], calendar.Reads);
+        Assert.Matches(@"Fri 05 Feb 2027  reminder  12:00\s+Get a Mother's Day card and present\s+unchanged \(in the past\)", output);
+        Assert.DoesNotContain("2027-02-05", string.Join("\n", calendar.Writes));
+    }
+
+    [Fact]
+    public void With_no_day_within_90_days_nothing_before_today_is_read()
+    {
+        now = new DateTime(2027, 6, 25, 7, 0, 0);   // Father's Day has passed; Valentine's Day 2028 is 234 days on
+        var (code, _, error) = Run(Top + Family, "plan");
+        Assert.True(code == 0, error);
+        Assert.Equal(["default 2027-06-25..2028-06-25"], calendar.Reads);
+    }
+
+    [Fact]
+    public void Remove_reads_the_default_calendar_once()
+    {
+        calendar.CalendarList.Add(new CalendarInfo("cal-family", "Family", false));
+        Run(Top + Family, "run");
+        calendar.Reads.Clear();
+        var (_, output, _) = Run(Top, "remove");
+        Assert.Contains("7 removed", output);
+        Assert.Equal(["default 2026-12-03..2030-01-03", "calendar cal-family 2026-12-03..2030-01-03"], calendar.Reads);
+    }
+
     [Fact]
     public void The_journal_has_a_private_line_for_each_family_entry()
     {

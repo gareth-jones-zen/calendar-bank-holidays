@@ -8,7 +8,8 @@ namespace CalendarBankHolidays;
 /// <summary>What a run reads and writes in your calendar. GraphCalendar is the real one; tests give a fake.</summary>
 public interface ICalendar
 {
-    /// <summary>Every event from first to last (inclusive), with calendar-bank-holidays' property where it wrote them.</summary>
+    /// <summary>Every event in the default calendar from first to last (inclusive), with the tool's properties (the
+    /// bank holidays' and, from 0.8.1, the family days').</summary>
     IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last);
 
     string Create(JsonObject body);
@@ -46,6 +47,12 @@ public sealed class GraphCalendar(GraphClient graph, TimeZoneInfo zone) : ICalen
     /// DayProp as a bank holiday's, never sees one as its own.</summary>
     public const string FamilyProp = $"String {PropertySet} Name calendar-bank-holidays.family";
 
+    /// <summary>attendees must stay (found 4 Dec 2026): with only simple fields selected, Graph answers from a lighter
+    /// read that silently leaves out the singleValueExtendedProperties asked for in $expand, so every entry would look
+    /// like someone else's. A complex field (attendees, organizer, location, responseStatus) makes Exchange load each
+    /// item, properties and all; that load, not the attendee lists, is what a read costs (a year of a busy calendar,
+    /// about 1,000 events: 11-13 s with attendees or without, though without them it's half the bytes). attendees is
+    /// also what a take-over needs.</summary>
     private const string Select = "subject,start,end,isAllDay,isOrganizer,attendees,isCancelled";
 
     private Dictionary<string, string> Headers => new() { ["Prefer"] = $"outlook.timezone=\"{zone.Id}\"" };
@@ -53,10 +60,14 @@ public sealed class GraphCalendar(GraphClient graph, TimeZoneInfo zone) : ICalen
     private string Utc(DateOnly day) =>
         TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(TimeOnly.MinValue), zone).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
+    /// <summary>All three of the tool's properties, so one read of the default calendar serves the bank holidays and
+    /// the family days (0.8.1).</summary>
+    private static string Expand => Uri.EscapeDataString(
+        $"singleValueExtendedProperties($filter=id eq '{DayProp}' or id eq '{HashProp}' or id eq '{FamilyProp}')");
+
     public IReadOnlyList<CalEvent> Events(DateOnly first, DateOnly last)
     {
-        var expand = Uri.EscapeDataString($"singleValueExtendedProperties($filter=id eq '{DayProp}' or id eq '{HashProp}')");
-        var url = $"/me/calendarView?startDateTime={Utc(first)}&endDateTime={Utc(last.AddDays(1))}&$select={Select}&$expand={expand}&$top=250";
+        var url = $"/me/calendarView?startDateTime={Utc(first)}&endDateTime={Utc(last.AddDays(1))}&$select={Select}&$expand={Expand}&$top=250";
         return graph.PagesAsync(url, Scopes, Headers).ToBlockingEnumerable().OfType<JsonObject>().Select(Read).ToList();
     }
 
@@ -94,8 +105,7 @@ public sealed class GraphCalendar(GraphClient graph, TimeZoneInfo zone) : ICalen
 
     public IReadOnlyList<CalEvent> CalendarEvents(CalendarInfo calendar, DateOnly first, DateOnly last)
     {
-        var expand = Uri.EscapeDataString($"singleValueExtendedProperties($filter=id eq '{DayProp}' or id eq '{HashProp}' or id eq '{FamilyProp}')");
-        var url = $"/me/calendars/{Uri.EscapeDataString(calendar.Id)}/calendarView?startDateTime={Utc(first)}&endDateTime={Utc(last.AddDays(1))}&$select={Select}&$expand={expand}&$top=250";
+        var url = $"/me/calendars/{Uri.EscapeDataString(calendar.Id)}/calendarView?startDateTime={Utc(first)}&endDateTime={Utc(last.AddDays(1))}&$select={Select}&$expand={Expand}&$top=250";
         return graph.PagesAsync(url, Scopes, Headers).ToBlockingEnumerable().OfType<JsonObject>().Select(o => Read(o) with { CalendarId = calendar.Id }).ToList();
     }
 
