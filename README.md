@@ -72,7 +72,11 @@ Windows (x64) only; nothing else is needed.
   From 0.7.4 that throttling is mostly avoided: at most three Outlook requests are in flight at once across all the
   tools (background-tools-lib's cap; Exchange allows about four per app per mailbox), so this tool's calendar reads
   and writes each wait for a slot, held for the call alone; a wait over 5 seconds is logged, and after 2 minutes the
-  call goes ahead anyway.
+  call goes ahead anyway. **A run that sleeps partway through its retries isn't failed for it (0.8.2):** the three
+  minutes are time awake, as Task Scheduler's limit is (background-tools-lib's `SettleOptions.ForRun` and
+  `AwakeClock`), and a failure after a wake during the retries is settled from that wake (`settle: the machine slept
+  during the retries and woke at 19:30:41; settling run again from then`); before, a run that slept 85 minutes in a
+  15-second wait was taken for one about to be stopped, and a passing "no such host" on waking was notified.
   **From 0.8.1 each calendar is read once a run**: with `[family_days]`, the default calendar's one read serves the
   bank holidays and the family days (it was read twice), and the family days' reads start 90 days before the nearest
   day rather than 90 days before today (from today when no day is that close). A daily run on a busy calendar
