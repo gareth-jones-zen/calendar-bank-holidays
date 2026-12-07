@@ -7,7 +7,7 @@ namespace CalendarBankHolidays.Tests;
 /// present (the design of 3 Dec 2026, decisions 1-15).</summary>
 public sealed class FamilyDaysTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-bank-holidays-family-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("family");
     private readonly FakeCalendar calendar = new();
     private DateTime now = new(2026, 12, 3, 7, 0, 0);
 
@@ -52,18 +52,7 @@ public sealed class FamilyDaysTests : IDisposable
 
     private const string Top = "time_zone = \"GMT Standard Time\"\n";
 
-    public FamilyDaysTests() => Directory.CreateDirectory(dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private (int Code, string Out, string Err) Run(string settings, params string[] args)
     {

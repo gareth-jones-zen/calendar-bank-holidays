@@ -6,7 +6,7 @@ namespace CalendarBankHolidays.Tests;
 /// (background-tools-lib's ActivityJournal); never a plan or a dry run, and writing it never fails the run.</summary>
 public sealed class JournalTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-bank-holidays-journal-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("journal");
     private readonly FakeCalendar calendar = new();
     private DateTime now = new(2026, 11, 19, 9, 0, 0);
     private string feed = Feed;
@@ -19,18 +19,7 @@ public sealed class JournalTests : IDisposable
 
     private const string Both = "time_zone = \"GMT Standard Time\"\n[block]\nenabled = true\n";
 
-    public JournalTests() => Directory.CreateDirectory(dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private string JournalPath => Path.Combine(dir, "state", "journal.jsonl");
 

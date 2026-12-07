@@ -22,7 +22,7 @@ public sealed class SettleTests : IDisposable
     /// <summary>For tests that aren't about settling: never a window, whatever the machine did a moment ago.</summary>
     internal static readonly SettleOptions Off = new() { Window = TimeSpan.Zero };
 
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-bank-holidays-settle-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("settle");
     private readonly FakeCalendar calendar = new();
     private readonly DateTime now = new(2026, 12, 3, 7, 0, 0);
     private DateTime utc = new(2026, 12, 3, 7, 0, 0, DateTimeKind.Utc);
@@ -34,18 +34,7 @@ public sealed class SettleTests : IDisposable
           {"title": "Christmas Day", "date": "2026-12-25", "notes": "", "bunting": true}]}}
         """;
 
-    public SettleTests() => Directory.CreateDirectory(dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private string Log => File.Exists(Path.Combine(dir, "bh.log")) ? File.ReadAllText(Path.Combine(dir, "bh.log")) : "";
 

@@ -133,7 +133,7 @@ internal sealed class FakeCalendar : ICalendar
 
 public sealed class CalendarBankHolidaysTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-bank-holidays-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("tests");
     private readonly FakeCalendar calendar = new();
     private DateTime now = new(2026, 11, 19, 9, 0, 0);
     private int downloads;
@@ -158,18 +158,7 @@ public sealed class CalendarBankHolidaysTests : IDisposable
     private const string Settings = "time_zone = \"GMT Standard Time\"\n";
     private const string Both = Settings + "[block]\nenabled = true\n";
 
-    public CalendarBankHolidaysTests() => Directory.CreateDirectory(dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private ITask? task;
     private TimeSpan? took;
