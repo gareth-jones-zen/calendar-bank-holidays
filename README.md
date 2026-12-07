@@ -82,9 +82,20 @@ Windows (x64) only; nothing else is needed.
   day rather than 90 days before today (from today when no day is that close). A daily run on a busy calendar
   (about 1,000 events a year) went from 38-46 seconds to about 20; every write is still sent once, after every read.
   Each run's done line in the log says how long it took ("... 3 already there (took 19.8 s)"), and Graph's retries,
-  slow calls and waits for an Outlook slot are logged there too.
+  slow calls and waits for an Outlook slot are logged there too. **From 0.8.3 that time is the run's time awake**
+  (background-tools-lib's `AwakeClock`; a stopwatch counted a weekend asleep as part of the run), and a run the machine
+  slept through says so on the end: "(took 12.4 s, plus 35 h 31 min asleep)". The number keeps its place, with no sleep
+  the line is as before, and a line with "asleep" in it is approximate (up to 15 s of each sleep counts as awake).
   The state file and the list's copy are replaced with a retry if another program
   has them open for a moment, and a replace that still fails names the file.
+- **A 401 gets one fresh token and one more send (0.8.3, the library's).** A token is checked and then used, and a run
+  suspended between the two (a laptop asleep mid-run) woke and sent one hours expired: "run failed: ... Graph 401 ...
+  Invalid token lifetime". Now the Graph client drops the held token, asks for a new one silently and sends the same
+  request once more, logged as `Graph 401 (InvalidAuthenticationToken: Invalid token lifetime.): token renewed, sending
+  again`. Once per call, for any method (a 401 is a refusal before any service sees the request); with no new token to
+  be had, or a 401 again, the first 401 fails the run as before. It never opens a browser, a write that got a 5xx or
+  lost its answer is still never sent again, and an address with a control character in it is refused before anything
+  is sent.
 - **A write that may have reached Microsoft is never resent.** Reads, updates and removals are retried on a 429, a
   5xx or a dropped connection (an update rewrites one of its own entries, or a taken-over one of yours with no
   attendees, so a repeat tells nobody). A new entry is sent once: only a 429 or a request that never connected is tried

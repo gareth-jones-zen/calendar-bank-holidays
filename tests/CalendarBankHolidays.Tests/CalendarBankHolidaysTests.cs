@@ -173,6 +173,7 @@ public sealed class CalendarBankHolidaysTests : IDisposable
 
     private ITask? task;
     private TimeSpan? took;
+    private TimeSpan? asleep;
 
     private (int Code, string Out, string Err) Run(string settings, params string[] args)
     {
@@ -185,7 +186,7 @@ public sealed class CalendarBankHolidaysTests : IDisposable
         {
             Out = output, Err = errors, Env = _ => null, Now = () => now, Calendar = _ => calendar, Lock = false,
             Task = () => task ?? throw new InvalidOperationException("no task in this test"), ProgramDir = dir,
-            Notify = (title, _) => notes.Add(title), Settle = SettleTests.Off, Elapsed = took is { } t ? () => t : null,
+            Notify = (title, _) => notes.Add(title), Settle = SettleTests.Off, Elapsed = took is { } t ? () => t : null, Asleep = asleep is { } a ? () => a : null,
             Download = _ =>
             {
                 downloads++;
@@ -315,6 +316,24 @@ public sealed class CalendarBankHolidaysTests : IDisposable
         Assert.Equal(0, Run(Settings, "run").Code);
         Assert.Contains("0 removed, 0 unchanged, 0 already there (took 19.8 s)", File.ReadAllText(Path.Combine(dir, "bh.log")));
         Assert.Equal("47.0 s", Cli.Took(TimeSpan.FromSeconds(47)));
+    }
+
+    [Fact]
+    public void The_done_line_is_timed_awake_and_says_when_the_machine_slept_during_the_run()
+    {
+        // 0.8.3: the same code as the tools that logged "took 127719.9 s" for a run frozen by a weekend's sleep (6 Dec 2026).
+        took = TimeSpan.FromSeconds(12.4);
+        asleep = new TimeSpan(35, 31, 36);
+        Assert.Equal(0, Run(Settings, "run").Code);
+        Assert.EndsWith("0 already there (took 12.4 s, plus 35 h 31 min asleep)", File.ReadAllLines(Path.Combine(dir, "bh.log"))[^1]);
+
+        // The real clock, and no sleep: the line as it was.
+        took = asleep = null;
+        Assert.Equal(0, Run(Settings, "run").Code);
+        var last = File.ReadAllLines(Path.Combine(dir, "bh.log"))[^1];
+        Assert.EndsWith(" s)", last);
+        Assert.Contains("(took ", last);
+        Assert.DoesNotContain("asleep", last);
     }
 
     [Fact]

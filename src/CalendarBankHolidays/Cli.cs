@@ -25,8 +25,12 @@ public sealed class CliHost
     /// <summary>How a run retries just after a wake or logon (background-tools-lib's Settle): the machine's own wakes,
     /// within the task's time limit.</summary>
     public SettleOptions Settle { get; init; } = Cli.RunSettle(Cli.TaskTimeLimit);
-    /// <summary>How long the run has taken, for its done line in the log (0.8.1); null: timed from the start of Cli.Run.</summary>
+    /// <summary>How long the run has taken, for its done line in the log (0.8.1); null: timed from the start of Cli.Run,
+    /// in time awake (0.8.3, background-tools-lib's AwakeClock).</summary>
     public Func<TimeSpan>? Elapsed { get; init; }
+    /// <summary>How long the machine slept during the run, for the done line's ", plus 35 h 31 min asleep" (0.8.3); null:
+    /// the same clock's.</summary>
+    public Func<TimeSpan>? Asleep { get; init; }
 }
 
 /// <summary>calendar-bank-holidays: every bank holiday for the months ahead in your calendar, from GOV.UK's list. Exit codes: 0
@@ -93,8 +97,9 @@ public static class Cli
     public static int Run(IReadOnlyList<string> argv, CliHost? host = null)
     {
         host ??= new CliHost();
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        var elapsed = host.Elapsed ?? (() => started.Elapsed);
+        // Time awake, not a Stopwatch (0.8.3): the other tools' done lines counted a weekend asleep ("took 127719.9 s", 6 Dec 2026).
+        using var awake = AwakeClock.StartNew();
+        Func<(TimeSpan Awake, TimeSpan Asleep)> elapsed = () => (host.Elapsed?.Invoke() ?? awake.Elapsed, host.Asleep?.Invoke() ?? awake.Asleep);
         Options options;
         try
         {
@@ -165,7 +170,7 @@ public static class Cli
         }
     }
 
-    private static int Apply(Config config, CliHost host, bool dryRun, bool show, Func<TimeSpan> elapsed)
+    private static int Apply(Config config, CliHost host, bool dryRun, bool show, Func<(TimeSpan Awake, TimeSpan Asleep)> elapsed)
     {
         var log = dryRun ? (_ => { }) : Logger.Create(config.LogFile, null, clock: host.Now);
         if (!config.Enabled)
@@ -320,7 +325,8 @@ public static class Cli
         {
             var done = summary.Replace(" to add", " added").Replace(" to take over", " taken over").Replace(" to update", " updated").Replace(" to remove", " removed");
             host.Out.WriteLine(done);
-            log($"{done} (took {Took(elapsed())})");
+            var (took, asleep) = elapsed();
+            log($"{done} (took {Took(took)}{AwakeClock.AsleepNote(asleep)})");
         }
         return 0;
     }
