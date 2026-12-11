@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json.Nodes;
+using BackgroundTools.WriteDoor;
 using M365Graph;
 using WinBackground;
 
@@ -41,7 +42,7 @@ public static class Cli
     public const string TaskName = "calendar-bank-holidays run";
     public const string BackgroundExe = "calendar-bank-holidays-background.exe";
 
-    private const string Usage = "usage: calendar-bank-holidays [-h] [--version] [--config CONFIG] {plan,run,remove,autostart,sign-in,config} ...";
+    private const string Usage = "usage: calendar-bank-holidays [-h] [--version] [--config CONFIG] {plan,run,remove,autostart,sign-in,config,capabilities} ...";
 
     // Explicit "\n" throughout (a raw literal would take the .cs file's line endings).
     public const string Help =
@@ -55,13 +56,20 @@ public static class Cli
         "    calendar-bank-holidays remove             take out its entries from today on (--dry-run)\n" +
         "    calendar-bank-holidays autostart on       run daily and at logon (off, restart, status)\n" +
         "    calendar-bank-holidays sign-in            sign in to Microsoft (once; opens a browser)\n" +
-        "    calendar-bank-holidays config             create the settings file (if missing) and say where it is\n\n" +
+        "    calendar-bank-holidays config             create the settings file (if missing) and say where it is\n" +
+        "    calendar-bank-holidays capabilities       what it honours, one per line (pause)\n\n" +
+        "While right-hand pause is in force (pause_file), a run writes nothing and says what it would have done;\n" +
+        "remove, run by hand, goes through a soft pause and is refused (exit 2) by a hard one.\n\n" +
         "options:\n" +
         "  -h, --help       show this help message and exit\n" +
         "  --version        show program's version number and exit\n" +
         "  --config CONFIG  settings file (default %APPDATA%\\calendar-bank-holidays\\config.toml)\n";
 
-    private static readonly string[] Commands = ["plan", "run", "remove", "autostart", "sign-in", "config"];
+    private static readonly string[] Commands = ["plan", "run", "remove", "autostart", "sign-in", "config", "capabilities"];
+
+    /// <summary>What this version honours, for right-hand's manifest and <c>pause status</c>: the pause gate at every
+    /// calendar write (it sends no text, so no outbound guard).</summary>
+    public static readonly IReadOnlyList<string> Capabilities = [Pause.Capability];
     private static readonly CultureInfo En = CultureInfo.InvariantCulture;
 
     public static string Version =>
@@ -118,6 +126,12 @@ public static class Cli
         Config? config = null;
         try
         {
+            if (options.Command == "capabilities")
+            {
+                foreach (var capability in Capabilities)
+                    host.Out.WriteLine(capability);
+                return 0;
+            }
             if (options.Command == "config")
             {
                 host.Out.WriteLine(CalendarBankHolidays.Config.CreateDefault(options.Config ?? host.Env(CalendarBankHolidays.Config.EnvConfig), host.Env));
@@ -214,6 +228,9 @@ public static class Cli
                                  + "changed. Check `calendar-bank-holidays plan`; raise max_deletes if it's right.");
         if (show)
         {
+            var gate = Pause.Read(config.PauseFile).For(Prog, Clock(host)());
+            if (gate.Holds(Actor.Auto))
+                host.Out.WriteLine($"{Capital(gate.Describe(Clock(host)(), config.TimeZone)!)}: a run writes nothing until it ends.");
             host.Out.WriteLine($"{config.Region}, {first:dd/MM/yyyy} to {last:dd/MM/yyyy} ({note}):");
             foreach (var p in plans)
                 host.Out.WriteLine(Line(p, dryRun));
@@ -230,9 +247,27 @@ public static class Cli
         }
 
         var counts = new Dictionary<Action, int>();
+        // The pause gate before every write (0.9.0, see Door): a write held is counted, not made; the first run after the
+        // pause works out what's true then and does that, so nothing is replayed.
+        var door = dryRun ? null : Door(config, host, log);
+        var held = new Dictionary<Action, int>();
+        bool Held(Action action, string what)
+        {
+            if (door is null)
+                return false;
+            var pass = door.Check(Actor.Auto, what);
+            if (pass.Go)
+                return false;
+            if (held.Count == 0)
+                pass.Say(host.Out);
+            held[action] = held.GetValueOrDefault(action) + 1;
+            return true;
+        }
         foreach (var p in plans.OrderBy(p => p.Action == Action.Delete ? 0 : 1))
         {
             if (p.Action is Action.Keep or Action.Skip)
+                continue;
+            if (Held(p.Action, "bank-holiday entry"))
                 continue;
             counts[p.Action] = counts.GetValueOrDefault(p.Action) + 1;
             if (dryRun)
@@ -267,6 +302,8 @@ public static class Cli
                 }
                 continue;
             }
+            if (Held(p.Action, "family-day entry"))
+                continue;
             counts[p.Action] = counts.GetValueOrDefault(p.Action) + 1;
             if (dryRun)
                 continue;
@@ -324,12 +361,34 @@ public static class Cli
         else
         {
             var done = summary.Replace(" to add", " added").Replace(" to take over", " taken over").Replace(" to update", " updated").Replace(" to remove", " removed");
+            if (held.Count > 0)
+            {
+                var would = string.Join(", ", new[] { (Action.Create, "add"), (Action.Adopt, "take over"), (Action.Update, "update"), (Action.Delete, "remove") }
+                    .Where(a => held.ContainsKey(a.Item1)).Select(a => $"{a.Item2} {held[a.Item1]}"));
+                done += $"; paused: would {would}, nothing written (the first run after the pause works it out again)";
+            }
             host.Out.WriteLine(done);
             var (took, asleep) = elapsed();
             log($"{done} (took {Took(took)}{AwakeClock.AsleepNote(asleep)})");
         }
         return 0;
     }
+
+    /// <summary>The write door (background-tools-lib's WriteDoor, 0.9.0): the pause gate, read afresh before every write to
+    /// the calendar. A pause_file that's there but won't read holds every write. No outbound guard: the entries are the
+    /// owner's own and carry no text of theirs.</summary>
+    internal static WriteDoor Door(Config config, CliHost host, System.Action<string> log) => WriteDoor.Open(new DoorOptions
+    {
+        Tool = Prog,
+        PauseFile = config.PauseFile,
+        Log = log,
+        Clock = Clock(host),
+        Zone = config.TimeZone,
+    });
+
+    private static Func<DateTimeOffset> Clock(CliHost host) => () => new DateTimeOffset(host.Now());
+
+    private static string Capital(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
 
     /// <summary>"19.8 s": how long a run took, for its done line in the log (0.8.1).</summary>
     internal static string Took(TimeSpan time) => $"{time.TotalSeconds.ToString("0.0", En)} s";
@@ -429,26 +488,51 @@ public static class Cli
                 : calendar.CalendarEvents(c, first, first.AddMonths(37)).Where(Future));
         owned = owned.OrderBy(e => e.Start).ToList();
         var removedFamily = false;
+        // Run by hand: a soft pause lets it go (said once), a hard one (or a pause file that won't read) refuses it with
+        // exit 2, checked before each delete (0.9.0).
+        var door = dryRun ? null : Door(config, host, log);
+        var said = false;
+        var removed = 0;
         foreach (var e in owned)
         {
+            if (door is not null)
+            {
+                var pass = door.Check(Actor.Hand, "removal");
+                if (!pass.Go)
+                {
+                    pass.Say(host.Err);
+                    host.Err.WriteLine(removed == 0 ? "Nothing removed." : $"{removed} removed before the pause; the rest left.");
+                    if (removedFamily)
+                        ForgetFamily(config);
+                    return pass.ExitCode;
+                }
+                if (!said && pass.Lines.Count > 0)
+                    pass.Say(host.Out);
+                said = true;
+            }
             host.Out.WriteLine($"  {(e.OwnedDay ?? DateOnly.FromDateTime(e.Start)).ToString("ddd dd MMM yyyy", En)}  {e.Subject}");
             if (!dryRun)
             {
                 calendar.Delete(e.Id);
+                removed++;
                 log($"removed {e.OwnedDay ?? DateOnly.FromDateTime(e.Start):yyyy-MM-dd} \"{e.Subject}\" (remove)");
                 Activity.Removed(config, host.Now, log, e);
                 removedFamily |= e.FamilyKey is not null;
             }
         }
         if (removedFamily)
-        {
-            // Forgotten, so a run puts them back (the undo), rather than taking them as deleted by the owner.
-            var state = LoadState(config.StateFile);
-            state.Remove("family");
-            SaveState(config.StateFile, state);
-        }
+            ForgetFamily(config);
         host.Out.WriteLine(owned.Count == 0 ? "None of its entries from today on." : $"{owned.Count} {(dryRun ? "to remove (nothing changed)" : "removed")}.");
         return 0;
+    }
+
+    /// <summary>The family days' records forgotten after a remove, so a run puts them back (the undo), rather than taking
+    /// them as deleted by the owner.</summary>
+    private static void ForgetFamily(Config config)
+    {
+        var state = LoadState(config.StateFile);
+        state.Remove("family");
+        SaveState(config.StateFile, state);
     }
 
     private static void Failed(Config config, CliHost host, Exception error)

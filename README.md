@@ -259,6 +259,28 @@ away" view. Without it, nothing is written (the default).
   `rule` the day's key (`mothers_day`, or `mothers_day_reminder`).
 - **Writing it never fails the run**: a problem is logged (`journal: couldn't write to ...`) and the run carries on.
 
+## Pause
+
+**Every write to the calendar goes through the pause gate first** (background-tools-lib's
+[WriteDoor](https://github.com/gareth-jones-zen/background-tools-lib#writedoor-v01-11-dec-2026)), so `right-hand pause`
+stops it without touching the scheduled task. It reads `pause_file` (top level, usually from the base file: by
+convention `pause_file = "%EA_LOCAL%/pause.json"`) afresh before each entry it adds, takes over, updates or removes.
+Without `pause_file` it's never paused.
+
+| Command | Who | Soft pause (`all` or `calendar-bank-holidays`) | Hard pause, or a pause file that won't read |
+|---|---|---|---|
+| `run` (the task, or the same rules by hand) | `auto` | Held: nothing written | Held: nothing written |
+| `remove` | `hand` | Goes, with one line saying so | Refused, exit 2, nothing removed |
+| `plan`, `--dry-run` | | Write nothing, so never asked; `plan` says a run would write nothing | The same |
+
+- **A held run isn't replayed.** It prints and logs the pause once ("Paused (all) since Wed 16 Dec 17:30, until Mon 4
+  Jan 09:00: leave: held, nothing sent."), logs each entry held (`bank-holiday entry: held, nothing sent (...)`,
+  `family-day entry: ...`), and ends its done line with `paused: would add 2, remove 1, nothing written`. The first run
+  after the pause works out what's true then and does that; nothing from the pause is kept. Exit 0: it ran as asked.
+- **No review item**: nothing is lost, as the next run re-derives everything.
+- **No outbound guard**: the entries are the owner's own, from GOV.UK's list and the settings, with no text of theirs.
+- **`calendar-bank-holidays capabilities`** prints `pause`, one capability a line, for right-hand's `pause status`.
+
 ## Commands
 
 ```
@@ -268,9 +290,11 @@ calendar-bank-holidays remove [--dry-run] take out its entries from today on (fa
 calendar-bank-holidays autostart on       run daily and at logon (off, restart, status)
 calendar-bank-holidays sign-in            sign in to Microsoft (once; opens a browser)
 calendar-bank-holidays config             create the settings file (if missing) and say where it is
+calendar-bank-holidays capabilities       what it honours, one per line (pause)
 ```
 
-**Exit codes:** 0 done; 1 failed, or stopped for safety; 2 settings, arguments or sign-in.
+**Exit codes:** 0 done (a run held by a pause included); 1 failed, or stopped for safety; 2 settings, arguments or
+sign-in, or `remove` refused by a hard pause (nothing removed).
 
 ## Settings
 
@@ -287,6 +311,7 @@ log_file = "..."                  # default %LOCALAPPDATA%\calendar-bank-holiday
 state_file = "..."                # whether runs are failing, and the day the list was last read
 cache_file = "..."                # the last good copy of GOV.UK's list
 journal_file = "..."              # optional: the shared activity journal (0.6.0; usually from the base file)
+pause_file = "..."                # optional: right-hand's pause file, read before every write (usually from the base file); none: never paused
 enabled = true                    # false: runs do nothing (`remove` takes its entries out)
 region = "england-and-wales"      # or scotland, northern-ireland
 months_ahead = 12

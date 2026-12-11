@@ -84,7 +84,7 @@ public sealed class Config
     [
         "login_hint", "tenant", "msal_cache", "log_file", "state_file", "cache_file", "time_zone", "enabled", "region",
         "months_ahead", "long_range_months_ahead", "feed_url", "daily_at", "after_unlock_minutes", "notify", "max_deletes", "body", "block", "all_day", "adopt",
-        "extra", "skip", "schedule", "journal_file", "family_days", Settling.SettingName,
+        "extra", "skip", "schedule", "journal_file", "family_days", Settling.SettingName, Pause.SettingName,
     ];
 
     /// <summary>[family_days]'s own keys, and each day's.</summary>
@@ -109,6 +109,9 @@ public sealed class Config
     /// <summary>The shared activity journal (0.6.0; journal_file, usually from the base): one line for each entry added,
     /// taken over, updated or removed. Null writes none.</summary>
     public string? JournalFile { get; init; }
+    /// <summary>The pause file (pause_file, usually from the base, by convention %EA_LOCAL%\pause.json): read before
+    /// every write to the calendar (background-tools-lib's WriteDoor). Null: never paused.</summary>
+    public string? PauseFile { get; init; }
     public required string CacheFile { get; init; }
     public required TimeZoneInfo TimeZone { get; init; }
     public bool Enabled { get; init; } = true;
@@ -354,6 +357,7 @@ public sealed class Config
             MsalCache = Text(raw, "msal_cache", "msal_cache") is { } cache ? PathSetting(cache) : null,
             LogFile = Text(raw, "log_file", "log_file") is { } log ? PathSetting(log) : PyPath.Pure(System.IO.Path.Combine(Local(env), "calendar-bank-holidays.log")),
             JournalFile = Text(raw, "journal_file", "journal_file") is { } journal ? PathSetting(journal) : null,
+            PauseFile = Text(raw, Pause.SettingName, Pause.SettingName) is { } pause ? PathSetting(pause) : null,
             StateFile = Text(raw, "state_file", "state_file") is { } state ? PathSetting(state) : PyPath.Pure(System.IO.Path.Combine(Local(env), "state.json")),
             CacheFile = Text(raw, "cache_file", "cache_file") is { } cf ? PathSetting(cf) : PyPath.Pure(System.IO.Path.Combine(Local(env), "calendar-bank-holidays.json")),
             TimeZone = zone,
